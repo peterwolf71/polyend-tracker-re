@@ -185,6 +185,7 @@ void App::preBlock(float seconds) {
     engine.setLineMonitor(capture.metering() && !inputMonitorMuted && !rendering_);
     // spec 05 §1.3 / spec 04 §1.1 step 1: the audio block drives the sequencer
     // clock (live 128/44122.65 s, offline kRenderBlockSeconds).
+    if (!rendering_) loopLoadDrop();
     seq.processElapsed(seconds);
     // [I] Live resampling: did a bar start in this block (its notes are
     // rendered in it)? Bars follow the pattern as the metronome counts them
@@ -208,6 +209,14 @@ void App::preBlock(float seconds) {
                 for (int32_t k = resampleLastStep_ + 1; k <= st; ++k) barStart = barStart || k % bar == 0;
             }
         }
+        // [I] Loop Load freezes where the pattern starts over, so the loop ends
+        // with its last step and the next project follows the whole of it.
+        // The length is the ended pattern's: a Song may be on another by now.
+        const int32_t ended = playing && resampleWasPlaying_ && st < resampleLastStep_ ? resampleLastStep_ + 1 : 0;
+        // [I] Loop Load records only while playing, and not while Games has
+        // borrowed the sample memory the ring lives in.
+        looper.setRecording(playing && !sampleBankLent);
+        loopLoadBlock(playing, uint32_t(ended), seconds);
         resampleWasPlaying_ = playing;
         resampleLastStep_ = st;
         if (resampler.busy()) {
@@ -487,6 +496,7 @@ void App::loop() {
         patternEdited();
     }
     serviceResample();
+    serviceLoopLoad();
     // Project manager (spec 05 §1.3 step 5, appendix E3/E4): one bounded
     // step of the running job, else the periodic autosave check.
     if (jobBusy()) serviceProjectJob();
@@ -1199,7 +1209,18 @@ void App::applyStreamOption() {
                       cap >= 2u * audio::kStreamRegionSamples;
     if (stream_.on || want) streamUnbindAll();
     const size_t region = want ? audio::kStreamRegionSamples : 0;
-    bank.init(mem_.sampleBank, cap - region);   // clears the bank
+    // [I] Loop Load: the loop sits between the bank and the rings, so a project
+    // load clearing the bank leaves it alone.
+    const size_t loop = loopBufferCarve(region);
+    int16_t* const loopAt = loop ? mem_.sampleBank + (cap - region - loop) : nullptr;
+    if (loopAt != loopBuffer_) {
+        cancelLoopLoad();
+        engine.setLoopDeck(nullptr);
+        looper.setBuffer(loopAt, loopAt ? kLoopBufferFrames : 0);
+        if (loopAt) engine.setLoopDeck(&looper);
+    }
+    loopBuffer_ = loopAt;
+    bank.init(mem_.sampleBank, cap - region - loop);   // clears the bank
     if (want)
         for (int v = 0; v < audio::kVoices; ++v) {
             stream_.rings[v] = audio::StreamRing{};
@@ -1208,6 +1229,11 @@ void App::applyStreamOption() {
         }
     engine.setStreamRings(want ? stream_.rings : nullptr);
     stream_.on = want;
+}
+
+size_t App::loopBufferCarve(size_t region) const {
+    const size_t cap = mem_.sampleBankSamples;
+    return cfg.loopLoad && cap >= region + 2u * kLoopBufferSamples ? kLoopBufferSamples : 0;
 }
 
 void App::streamUnbindAll() {

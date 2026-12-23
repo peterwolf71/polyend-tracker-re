@@ -62,6 +62,9 @@ const char* const kGeneralHelp[] = {
     // [I] not in stock.
     "How black keys are named: C# or Db. Auto follows the project's root note and scale, so F major and D "
     "minor show flats and G major shows sharps.",
+    // [I] not in stock.
+    "Holds 1.5 MB of sample memory for the loop that will keep playing while the next project loads. "
+    "Large projects may not fit with it on. The project reloads when you change it.",
 };
 // spec 15 §2.3 MIDI: only CC in (8), CC in channel (9) and Clock sync correction (11).
 const char* const kMidiHelp[] = {

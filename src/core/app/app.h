@@ -14,6 +14,7 @@
 #include "app/project_io.h"
 #include "app/stream_policy.h"
 #include "app/synth_chase.h"
+#include "app/transition_looper.h"
 #include "app/undo.h"
 #include "audio/engine.h"
 #include "hal_api.h"
@@ -356,6 +357,11 @@ public:
     // (bank cleared; called at New and the project-load stage).
     void applyStreamOption();
     bool streamingOn() const { return stream_.on; }
+    // [I] Loop Load: samples held for the loop when `region` samples are
+    // already taken by the stream rings; 0 when off or the pool is too small.
+    size_t loopBufferCarve(size_t region) const;
+    int16_t* loopBuffer() const { return loopBuffer_; }   // nullptr: none
+    TransitionLooper looper;
     bool streamed(int slot) const {
         return slot >= 0 && slot < kSampleInstrumentCount && stream_.streamOf[slot] >= 0;
     }
@@ -545,6 +551,12 @@ public:
     // Background jobs (spec 05 appendix E3): false = not started. `done`
     // runs from loop() once the job has finished.
     using JobDoneFn = void (*)(void* ctx, bool ok);
+    // [I] Loop Load (app/loop_load.cpp). False: not possible now (option off,
+    // external clock, pattern stopped, project too big).
+    enum class LoopLoad : uint8_t { Off, Armed, Frozen, Loading, Dropping, Holding };
+    bool startLoopLoad(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr);
+    void cancelLoopLoad();
+    LoopLoad loopLoadState() const { return loopState_; }
     bool startOpenProject(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr);
     bool startSaveProjectAs(const char* nameOrPath, JobDoneFn done = nullptr, void* ctx = nullptr);
     bool startSaveProject(JobDoneFn done = nullptr, void* ctx = nullptr);
@@ -787,6 +799,18 @@ private:
         audio::StreamServiceStats stats;
     };
     StreamRuntime stream_;
+    int16_t* loopBuffer_ = nullptr;
+    volatile LoopLoad loopState_ = LoopLoad::Off;
+    uint8_t loopStops_ = 0;
+    float loopBpm_ = 0.0f;
+    bool loopSong_ = false;   // the loop comes from Song mode
+    JobDoneFn loopDone_ = nullptr;
+    void* loopCtx_ = nullptr;
+    void openBehindLoop();
+    static void loopLoadOpened(void* ctx, bool ok);
+    void serviceLoopLoad();
+    void loopLoadDrop();
+    void loopLoadBlock(bool playing, uint32_t endedSteps, float seconds);
     void serviceStreams(uint32_t nowMs);
     // Head-only loading (project_io.cpp): the bank samples a slot needs (and
     // whether it streams), its bank ranges, and the bind at the end.

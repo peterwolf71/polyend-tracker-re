@@ -86,6 +86,7 @@
 #include <chrono>
 #endif
 
+#include "app/transition_looper.h"
 #include "audio/engine.h"
 #include "audio/export_resampler.h"
 #include "audio/stream_source.h"
@@ -1211,6 +1212,31 @@ int main(int argc, char** argv) {
 #ifdef OT_BENCH_PROFILE
         return 0;
 #endif
+    }
+    {   // [I] Loop Load: 8 voices without the deck, recorded, then under the loop
+        Rig r;
+        for (int i = 0; i < 4; ++i) {
+            r.load(i, tone(44100, 110.0f * float(i + 1)), PlayMode::ForwardLoop);
+            r.ins[i].delaySend = uint8_t(20 + 10 * i);
+            r.ins[i].reverbSend = uint8_t(30 + 5 * i);
+        }
+        for (int t = 0; t < 8; ++t) r.note(uint8_t(t), uint8_t(t & 3), uint8_t(48 + 3 * t));
+        static OT_BIG int16_t ring[2 * 16384];
+        static ot::TransitionLooper looper;
+        looper.setBuffer(ring, 16384);
+        looper.setRecording(true);
+        r.eng->setLoopDeck(&looper);
+        r.eng->setLoopDeck(nullptr);
+        const double off = timeBlocks(r, 2000, lineNoise), offAcc = gAccPerBlock;
+        r.eng->setLoopDeck(&looper);
+        const double rec = timeBlocks(r, 2000, lineNoise), recAcc = gAccPerBlock;
+        report("looprec", rec);
+        looper.freeze(8000);
+        const double play = timeBlocks(r, 2000, lineNoise);
+        report("loopplay", play);
+        std::printf("  (Loop Load: recording %+.0f %s %+.0f SDRAM acc, playing %+.0f %s %+.0f SDRAM acc per block)\n",
+                    rec - off, kUnit, recAcc - offAcc, play - off, kUnit, gAccPerBlock - offAcc);
+        r.eng->setLoopDeck(nullptr);
     }
     {   // stereo8: the play8 set with stereo instruments (right = other tone)
         Rig r;

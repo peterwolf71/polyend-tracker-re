@@ -1513,8 +1513,16 @@ void Sequencer::onStop() {
 // MIDI output helpers (spec 03 §4.1, §4.4)
 // ---------------------------------------------------------------------------
 
+void Sequencer::freeClock(float seconds, float bpm) {
+    if (!(bpm > 0.0f)) return;
+    const float period = float(kTicksPerExtClock) * 312500.0f / bpm / 12.0f;
+    for (freeClockUs_ += seconds * 1e6f; freeClockUs_ >= period; freeClockUs_ -= period)
+        sendRealtime(settings_.clockOut, 0xF8);
+}
+
 void Sequencer::sendRealtime(uint8_t ports, uint8_t byte) {
     if (rendering_ || !sink_ || !(ports & 3)) return;
+    if (holdTransport_ && (byte == 0xFA || byte == 0xFC)) return;
     sink_->midiSend(uint8_t(ports & 3), &byte, 1);
 }
 

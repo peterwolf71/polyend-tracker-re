@@ -825,8 +825,8 @@ void AudioEngine::renderBlock(bool offline, int16_t* master, StemBlock* stems) {
         sc = m.sidechain == 9 ? lineL_ : lineR_;
     }
     float limOutL[kBlock], limOutR[kBlock];
-    const bool limL = limL_.process(mL_, sc, limOutL);
-    const bool limR = limR_.process(mR_, sc, limOutR);
+    bool limL = limL_.process(mL_, sc, limOutL);
+    bool limR = limR_.process(mR_, sc, limOutR);
     if (tap) {
         // [I] Resample tap (see setResampleTap); a source that produced
         // nothing this block taps silence (null: IResampleTap). A Track
@@ -838,6 +838,18 @@ void AudioEngine::renderBlock(bool offline, int16_t* master, StemBlock* stems) {
             if (limR) tr = limOutR;
         }
         tap->tapBlock(tl, tr, kBlock);
+    }
+    if (ILoopDeck* const deck = offline ? nullptr : loopDeck_) {
+        if (deck->playBlock(limOutL, limOutR, kBlock)) limL = limR = true;
+        else {
+            deck->tapBlock(limL ? limOutL : nullptr, limR ? limOutR : nullptr, kBlock);
+            if (deck->tailPending()) {
+                if (!limL) zeroFloats(limOutL, kBlock);
+                if (!limR) zeroFloats(limOutR, kBlock);
+                deck->mixTail(limOutL, limOutR, kBlock);
+                limL = limR = true;
+            }
+        }
     }
     // 8. OUT mixers (§5.4, mode 0): limiter * master volume + file preview
     //    (input 1) + metronome (input 5, SEND[metronomeVolume], after the

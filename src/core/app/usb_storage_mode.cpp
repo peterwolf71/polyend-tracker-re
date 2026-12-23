@@ -17,6 +17,7 @@ App::UsbEnter App::enterUsbStorage() {
     // 1. Stop playback and recording.
     if (capture.active()) capture.stop();
     seq.setRecording(false);
+    cancelLoopLoad();
     seq.stop();
     editMode = false;
     allVoicesOff();

@@ -145,6 +145,7 @@ void Config::sanitize() {
     if (synthVoices < 1 || synthVoices > kMaxSynthVoices) synthVoices = kDefaultSynthVoices;
     clampField<uint8_t>(noteNames, 2, 0);
     clampField<uint8_t>(padLayout, 1, 0);
+    clampField<uint8_t>(loopLoad, 1, 0);
     themeFile[sizeof(themeFile) - 1] = 0;
     if (themeFile[0] && !themeNameValid(themeFile)) std::memset(themeFile, 0, sizeof(themeFile));
     validateImage(image);
@@ -180,6 +181,7 @@ void Config::toExt(uint8_t* out) const {
     std::memcpy(out + 11, themeFile, sizeof(themeFile));
     out[32] = padLayout;
     out[33] = noteNames;
+    out[34] = loopLoad;
     uint8_t sum = 0;
     for (uint32_t i = 0; i < kExtPayload; ++i) sum = uint8_t(sum + out[5 + i]);
     out[5 + kExtPayload] = sum;
@@ -207,6 +209,7 @@ bool Config::fromExt(const uint8_t* in, uint32_t len) {
     }
     padLayout = (n >= 28 && in[32] <= 1) ? in[32] : 0;
     noteNames = (n >= 29 && in[33] <= 2) ? in[33] : 0;
+    loopLoad = (n >= 30 && in[34] <= 1) ? in[34] : 0;
     return true;
 }
 
@@ -230,6 +233,7 @@ bool Config::fromImage(const uint8_t* img) {
     c.radioStereo = radioStereo;
     c.noteNames = noteNames;
     c.padLayout = padLayout;
+    c.loopLoad = loopLoad;
     c.sanitize();
     *this = c;
     toImage();
@@ -251,6 +255,7 @@ bool Config::load(INvStore& nv) {
     radioStereo = d.radioStereo;
     noteNames = d.noteNames;
     padLayout = d.padLayout;
+    loopLoad = d.loopLoad;
     // The longest record that fits the store (older records are shorter;
     // fromExt reads the payload length from the record).
     for (uint32_t len = kExtSize; len >= 7; --len)
@@ -272,7 +277,7 @@ bool Config::save(INvStore& nv) {
     if (cpuMeter == d.cpuMeter && synthVoices == d.synthVoices && streamMode == d.streamMode &&
         streamThreshold == d.streamThreshold && exportRate == d.exportRate && themeFile[0] == 0 &&
         radioStereo == d.radioStereo && noteNames == d.noteNames &&
-        padLayout == d.padLayout) {
+        padLayout == d.padLayout && loopLoad == d.loopLoad) {
         Config probe;
         if (!nv.read(kExtOffset, ext, kExtSize) || !probe.fromExt(ext, kExtSize)) return true;
     }
@@ -304,6 +309,7 @@ bool Config::load(IStorage& fs) {
         radioStereo = d.radioStereo;
         noteNames = d.noteNames;
         padLayout = d.padLayout;
+        loopLoad = d.loopLoad;
         fromExt(buf + 8 + kImageSize, avail - kImageSize);
         return true;
     }

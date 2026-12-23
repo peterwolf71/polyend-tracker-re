@@ -103,6 +103,7 @@ const Opt kGeneral[] = {
     {"Pad layout", kEnum, kCfg, CF(padLayout), 0, 2, kPadLayouts, 0},
     // [I] how black keys are named everywhere notes are shown (not in stock).
     {"Note names", kEnum, kCfg, CF(noteNames), 0, kNoteSpellingCount, kNoteNames, 0},
+    {"Loop Load buffer", kEnum, kCfg, CF(loopLoad), 0, 2, kOffOn, 0},   // [I]
 };
 const Opt kMidi[] = {
     {"Clock in", kEnum, kCfg, CF(clockIn), 0, 3, kClockIn, 0},
@@ -558,7 +559,7 @@ void ConfigScreen::apply() {
     if (v) *v = uint8_t(picker + (o.kind == kNum ? o.min : 0));
     if (o.store == kCfg) {
         a.markConfigDirty();
-        if ((v == &a.cfg.streamMode || v == &a.cfg.streamThreshold) && *v != was) {
+        if ((v == &a.cfg.streamMode || v == &a.cfg.streamThreshold || v == &a.cfg.loopLoad) && *v != was) {
             // SD streaming: instruments are chosen at load time, so the
             // workspace reloads (saved first); the Config screen stays.
             if (a.cfg.streamMode != 0 && !a.hal().streamReader) {
@@ -570,7 +571,10 @@ void ConfigScreen::apply() {
                     // The reload would drop samples (and a later save could
                     // lose their files): keep the previous setting.
                     *v = was;
-                    ui_.notify("Keep Stream from card: the project does not fit in memory without it", 4000);
+                    ui_.notify(v == &a.cfg.loopLoad
+                                   ? "Loop Load buffer stays off: the project does not fit with it"
+                                   : "Keep Stream from card: the project does not fit in memory without it",
+                               4000);
                 } else if (!a.startLoadWorkspace()) {
                     ui_.notify("Applies when a project opens next");   // no saved workspace
                 }

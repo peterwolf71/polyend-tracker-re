@@ -76,7 +76,7 @@ run: $(TEST_BINS)
 BENCH_OUT := ../build/bench
 # Headers of the benched code (the bench binaries are one compile each).
 M4_HDRS := $(wildcard $(SRC)/core/audio/*.h) $(wildcard $(SRC)/core/audio/engines/*.h) $(wildcard $(SRC)/core/model/*.h) \
-           $(wildcard $(SRC)/core/sequencer/*.h)
+           $(wildcard $(SRC)/core/sequencer/*.h) $(SRC)/core/app/transition_looper.h
 BENCH_FLAGS := -std=c++17 -O2 -g -DOT_AUDIO_SDRAM_STATS -I$(SRC)/core -I$(SRC) -I.
 BENCH_SRCS := $(CORE_SRCS)
 $(BENCH_OUT)/audio_bench: audio_bench.cpp peak_trace.h $(CORE_SRCS) $(M4_HDRS)
@@ -110,7 +110,7 @@ M4_FLAGS := -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -O2 -ffun
 M4_SRCS := audio_bench.cpp $(wildcard $(SRC)/core/audio/*.cpp) $(wildcard $(SRC)/core/audio/engines/*.cpp) \
            $(SRC)/core/formats/wav.cpp $(SRC)/core/formats/patch_pb.cpp \
            $(SRC)/core/formats/format_common.cpp $(SRC)/core/model/project.cpp $(SRC)/core/model/fx.cpp \
-           $(wildcard $(SRC)/core/sequencer/*.cpp)
+           $(wildcard $(SRC)/core/sequencer/*.cpp) $(SRC)/core/app/transition_looper.cpp
 # The device's memcpy / memmove / memset (src/hal/fast_mem.c) replace newlib-nano's here too.
 $(BENCH_OUT)/audio_bench_m4.elf: $(M4_SRCS) $(M4_HDRS) peak_trace.h bench_m4/startup.c bench_m4/mps2.ld $(SRC)/hal/fast_mem.c
 	@mkdir -p $(dir $@)

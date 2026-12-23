@@ -633,6 +633,7 @@ bool App::newProject() {
     finishJob();
     // spec 05 appendix E3 NEW PROJECT: update recents with the current project.
     recentsLeaveCurrent(*this);
+    cancelLoopLoad();
     // spec 02 §1.1 "New project".
     seq.stop();
     allVoicesOff();
@@ -3080,7 +3081,8 @@ bool workspaceFitsMemory(App& a) {
     markerPayloads(a.fs(), s);
     const uint32_t bank = a.mem().sampleBankSamples;
     const bool on = a.cfg.streamMode != 0 && a.hal().streamReader && bank >= 2u * audio::kStreamRegionSamples;
-    const uint64_t cap = uint64_t(bank - (on ? audio::kStreamRegionSamples : 0u)) * sizeof(int16_t);
+    const size_t region = on ? audio::kStreamRegionSamples : 0u;
+    const uint64_t cap = uint64_t(bank - region - a.loopBufferCarve(region)) * sizeof(int16_t);
     if (scanSampleBytes(s) <= cap) return true;
     return on && streamProjectedBytes(s.ptiPayload, s.hasPti, kSampleInstrumentCount, StreamMode(a.cfg.streamMode),
                                       kStreamThresholdSec[a.cfg.streamThreshold & 3]) <= cap;

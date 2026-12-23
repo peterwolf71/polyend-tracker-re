@@ -137,6 +137,7 @@ TEST(config_menu_lists_all_options_with_defaults) {
         {"Stream threshold", 3, 0, 4, 0, 1},                                 // 2.x [I], 10 s
         {"Pad layout", 3, 0, 2, 0, 0},                                       // Stock
         {"Note names", 3, 0, 3, 0, 0},                                       // [I] Sharps
+        {"Loop Load buffer", 3, 0, 2, 0, 0},                                 // [I] Off
     };
     const Want midi[] = {
         {"Clock in", 3, 0, 3, 0, 0},          {"Clock out", 3, 0, 4, 0, 0},
@@ -168,7 +169,7 @@ TEST(config_menu_lists_all_options_with_defaults) {
         int n;
     };
     const CatWant cats[] = {
-        {"Project Settings", project, 10}, {"General", general, 20}, {"MIDI", midi, 11},
+        {"Project Settings", project, 10}, {"General", general, 21}, {"MIDI", midi, 11},
         {"USB", usb, 1},                   // [I] 2.x (Tracker Mini order)
         {"Metronome", metro, 5},           {"Firmware", firmware, 4}, {"Info", info, 4},
     };
@@ -189,7 +190,7 @@ TEST(config_menu_lists_all_options_with_defaults) {
             if (w.def >= 0) CHECK_EQ(c.optionIndex(k, i), w.def);
         }
     }
-    CHECK_EQ(total, 55);   // stock 42 + 2.x Export theme, CPU meter, Synth voices, Radio stereo, Export sample rate, two stream rows, Pad layout, Note names, three Info lines, USB Storage
+    CHECK_EQ(total, 56);   // stock 42 + 2.x Export theme, CPU meter, Synth voices, Radio stereo, Export sample rate, two stream rows, Pad layout, Note names, Loop Load buffer, three Info lines, USB Storage
     char t[48];
     c.optionText(3, 0, t, sizeof t);   // USB Storage: Off
     CHECK_STR(t, "Off");
@@ -210,8 +211,8 @@ TEST(config_menu_lists_all_options_with_defaults) {
             CHECK_EQ(o.help != nullptr, want);
             helps += o.help != nullptr;
         }
-    CHECK_EQ(helps, 35);   // stock 25 + 2.x Export theme, CPU meter, Synth voices, Radio stereo, Export sample rate, two stream rows, Pad layout, Note names, USB Storage
-    CHECK_EQ(configHelpCount(), 35);
+    CHECK_EQ(helps, 36);   // stock 25 + 2.x Export theme, CPU meter, Synth voices, Radio stereo, Export sample rate, two stream rows, Pad layout, Note names, Loop Load buffer, USB Storage
+    CHECK_EQ(configHelpCount(), 36);
     c.optionText(5, 1, t, sizeof t);
     CHECK(std::strlen(t) > 0);
 }

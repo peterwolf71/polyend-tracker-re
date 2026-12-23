@@ -171,6 +171,17 @@ public:
     virtual void tapBlock(const float* l, const float* r, uint32_t frames) = 0;
 };
 
+// [I] Loop Load (app/transition_looper.h): records the master and, once it
+// holds a loop, plays it in place of the mix.
+class ILoopDeck : public IResampleTap {
+public:
+    // False: nothing to play, the engine's mix goes out (and is tapped).
+    virtual bool playBlock(float* l, float* r, uint32_t frames) = 0;
+    // The end of a loop just dropped, to add over the mix (not tapped).
+    virtual bool tailPending() const = 0;
+    virtual void mixTail(float* l, float* r, uint32_t frames) = 0;
+};
+
 class AudioEngine : public ISequencerSink {
 public:
     static constexpr size_t kFxMemorySamples = Delay::kMemorySamples + Reverb::kMemorySamples;
@@ -223,6 +234,9 @@ public:
         tapSource_ = source;
         tap_ = tap;
     }
+    // [I] Loop Load: the deck taps the master at the same point as source 0,
+    // so it records while a resample take runs.
+    void setLoopDeck(ILoopDeck* deck) { loopDeck_ = deck; }
     // Recorder monitor (spec 22 §5): stock 0x153B4(0x56) writes table[0x56] =
     // 1.0 into the line-in MSUM inputs, so while the Recorder monitors, the
     // line input reaches the master at unity whatever the Global Mixer line
@@ -435,6 +449,7 @@ private:
     IMidiPort* midi_ = nullptr;
     const int16_t* lineIn_ = nullptr;
     IResampleTap* volatile tap_ = nullptr;
+    ILoopDeck* volatile loopDeck_ = nullptr;
     volatile uint8_t tapSource_ = 0;
     int8_t tapLast_ = -1;   // track tapped in the last block (audio context)
     bool lineMonitor_ = false;

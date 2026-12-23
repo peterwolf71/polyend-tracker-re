@@ -203,6 +203,26 @@ the whole 2.x line (2.0 to 2.2.8); the full list is in the release notes of the
 - The drive has a stable serial number, so a computer keeps recognising the same Tracker.
   On Windows, the Tracker may appear once as a new device (new COM/MIDI port).
 
+## Loop Load: change projects without stopping the music
+
+Turn on Config > General > Loop Load buffer (Off by default; it takes 1.5 MB of
+sample memory, and the project reloads when you change it). While a pattern
+plays, pick the next project in File > Open and press Loop Load (F6).
+
+- When the pattern ends, its last pass becomes a loop (audio, not notes) and
+  plays instead of the engine. In a Song that is the pattern that just played. A
+  pattern longer than about 8.9 s loops its last half, quarter, ...
+- The next project opens behind it and starts where the loop wraps: its Song
+  from the top if the old project played its Song, else its pattern. MIDI clock
+  keeps running; no MIDI Stop or Start is sent.
+- Right after Play, the loop needs a whole pattern recorded first, so it takes
+  a second pass.
+- If the project fails to open, the loop keeps playing until Play, Stop, New or
+  another Open.
+
+Limits: internal clock only; delay and reverb tails of the old project are not
+kept; the new project's master EQ applies to the loop as soon as it is loaded.
+
 ## Install
 
 1. Copy `PolyendTrackerOTv228.ptf` to `/Firmware` on the SD card. Keep the name; the
