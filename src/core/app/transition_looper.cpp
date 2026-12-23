@@ -1,11 +1,29 @@
 // [I] "Loop Load" transition looper (transition_looper.h).
 #include "app/transition_looper.h"
 
+#include <cmath>
+
 #include "audio/dsp.h"
 #include "audio/ring_io.h"
 #include "sequencer/seq_tables.h"
 
 namespace ot {
+
+namespace {
+constexpr float kS16 = 1.0f / 32768.0f;
+constexpr float kFaderSlew = 0.03f;       // per block: end to end in 0.1 s
+constexpr float kGuardRelease = 0.005f;   // per block: 3 dB in 0.2 s, slower than a bass cycle
+constexpr uint32_t kGuardAttack = 32;     // frames
+constexpr uint32_t kMinAlignBlocks = 4;   // fewer left: too short to stretch
+
+uint64_t rateInc(float rate) { return uint64_t(rate * 4294967296.0f); }
+
+// sin(x * pi / 2) for x in 0..1, within 0.02 %.
+float quarterSine(float x) {
+    const float x2 = x * x;
+    return x * (1.5707963f + x2 * (-0.6459641f + x2 * (0.0796926f - x2 * 0.0046818f)));
+}
+}  // namespace
 
 float loopStepFrames(float bpm) {
     const float tickUs = 312500.0f / bpm / 12.0f;   // Sequencer::tickPeriodUs, no swing
@@ -41,8 +59,8 @@ void TransitionLooper::tapBlock(const float* l, const float* r, uint32_t n) {
     OT_SDRAM_ACCESS(2u * n);
     uint32_t w = write_;
     for (uint32_t i = 0; i < n; ++i) {
-        buf_[2u * w] = l ? audio::toS16(l[i]) : int16_t(0);
-        buf_[2u * w + 1u] = r ? audio::toS16(r[i]) : int16_t(0);
+        buf_[2u * w] = audio::toS16(l[i]);
+        buf_[2u * w + 1u] = audio::toS16(r[i]);
         if (++w == cap_) w = 0;
     }
     write_ = w;
@@ -54,7 +72,7 @@ bool TransitionLooper::freeze(uint32_t frames) {
     if (len_ || frames < kLoopFadeFrames || frames > maxLoopFrames() || filled_ < frames + kLoopGuardFrames)
         return false;
     start_ = (write_ + cap_ - frames) % cap_;
-    pos_ = 0;
+    faderTo_ = 0.0f;   // a turn may have come in as the last loop ended
     len_ = frames;
     return true;
 }
@@ -62,31 +80,83 @@ bool TransitionLooper::freeze(uint32_t frames) {
 void TransitionLooper::release() {
     len_ = 0;
     write_ = filled_ = 0;
-    recording_ = false;
-    tail_ = false;
+    pos_ = 0;
+    inc_ = 1ull << 32;
+    rate_ = 1.0f;
+    glideReq_ = 0.0f;
+    glideLeft_ = 0;
+    faderTo_ = fader_ = 0.0f;
+    gainLoop_ = guard_ = 1.0f;
+    gainMix_ = 0.0f;
+    recording_ = fade_ = mixing_ = onBlocks_ = align_ = false;
 }
 
-void TransitionLooper::releaseFading() {
+void TransitionLooper::glideTo(float rate, uint32_t blocks) {
+    glideBlocks_ = blocks ? blocks : 1u;
+    glideReq_ = rate;
+}
+
+void TransitionLooper::setRate(float rate) {
+    if (rate == rate_) return;
+    rate_ = rate;
+    inc_ = rateInc(rate);
+}
+
+void TransitionLooper::startMix() {
     if (!len_) return;
-    // Copied now: the ring starts recording over the loop in this block.
-    float l[audio::kBlock], r[audio::kBlock];
-    read(l, r, audio::kBlock);
-    release();
-    for (uint32_t i = 0; i < audio::kBlock; ++i) {
-        tailBuf_[2u * i] = audio::toS16(l[i]);
-        tailBuf_[2u * i + 1u] = audio::toS16(r[i]);
-    }
-    tail_ = true;
+    mixing_ = true;
+    inc_ = rateInc(rate_);
+    // The mix starts here: at its level from the first note on.
+    fader_ = faderTo_;
+    gainMix_ = quarterSine(fader_);
 }
 
-void TransitionLooper::mixTail(float* l, float* r, uint32_t n) {
-    if (!tail_) return;
-    tail_ = false;
-    constexpr float kS = 1.0f / 32768.0f / float(audio::kBlock);
-    for (uint32_t i = 0; i < n && i < audio::kBlock; ++i) {
-        const float g = float(audio::kBlock - i) * kS;
-        l[i] += float(tailBuf_[2u * i]) * g;
-        r[i] += float(tailBuf_[2u * i + 1u]) * g;
+void TransitionLooper::stepRate() {
+    if (glideReq_ > 0.0f) {
+        rateTo_ = glideReq_;
+        glideReq_ = 0.0f;
+        glideLeft_ = glideBlocks_;
+        rateStep_ = (rateTo_ - rate_) / float(glideLeft_);
+        onBlocks_ = true;
+    }
+    if (glideLeft_) {
+        rate_ = --glideLeft_ ? rate_ + rateStep_ : rateTo_;
+        inc_ = rateInc(rate_);
+        align_ = true;
+    } else if (align_ && !mixing_) {
+        align_ = false;
+        const uint64_t left = (uint64_t(len_) << 32) - pos_;
+        const uint32_t blocks = uint32_t(float(uint32_t(left >> 32)) / (rate_ * float(audio::kBlock)) + 0.5f);
+        const uint32_t frames = blocks * audio::kBlock;
+        inc_ = blocks >= kMinAlignBlocks ? (left + frames - 1u) / frames : rateInc(rate_);
+    }
+}
+
+bool TransitionLooper::loopBlock(float* l, float* r, uint32_t n) {
+    if (!len_) {
+        tapBlock(l, r, n);
+        return false;
+    }
+    stepRate();
+    if (!mixing_ && !fade_ && !onBlocks_) read(l, r, n);
+    else mix(l, r, n);
+    return true;
+}
+
+// Frame p of the loop; its end fades into what led up to its start, so the
+// wrap is seamless.
+inline void TransitionLooper::frame(uint32_t p, float& a, float& b) const {
+    uint32_t at = start_ + p;
+    if (at >= cap_) at -= cap_;
+    a = float(buf_[2u * at]) * kS16;
+    b = float(buf_[2u * at + 1u]) * kS16;
+    const uint32_t left = len_ - p;   // frames to the loop point, this one included
+    if (left <= kLoopFadeFrames) {
+        uint32_t pre = start_ + cap_ - left;
+        if (pre >= cap_) pre -= cap_;
+        const float g = float(kLoopFadeFrames - left + 1u) / float(kLoopFadeFrames);
+        a += (float(buf_[2u * pre]) * kS16 - a) * g;
+        b += (float(buf_[2u * pre + 1u]) * kS16 - b) * g;
     }
 }
 
@@ -97,26 +167,102 @@ void TransitionLooper::read(float* l, float* r, uint32_t n) {
         return;
     }
     OT_SDRAM_ACCESS(2u * n);
-    constexpr float kS = 1.0f / 32768.0f;
-    uint32_t p = pos_;
+    uint32_t p = loopPosition();
     for (uint32_t i = 0; i < n; ++i) {
-        uint32_t at = start_ + p;
-        if (at >= cap_) at -= cap_;
-        float a = float(buf_[2u * at]) * kS, b = float(buf_[2u * at + 1u]) * kS;
-        const uint32_t left = len - p;   // frames to the loop point, this one included
-        if (left <= kLoopFadeFrames) {
-            // Fade into what led up to the loop start, so the wrap is seamless.
-            uint32_t pre = start_ + cap_ - left;
-            if (pre >= cap_) pre -= cap_;
-            const float g = float(kLoopFadeFrames - left + 1u) / float(kLoopFadeFrames);
-            a += (float(buf_[2u * pre]) * kS - a) * g;
-            b += (float(buf_[2u * pre + 1u]) * kS - b) * g;
-        }
-        l[i] = a;
-        r[i] = b;
+        frame(p, l[i], r[i]);
         if (++p == len) p = 0;
     }
-    pos_ = p;
+    pos_ = uint64_t(p) << 32;
+}
+
+// The loop at its speed and gain, over the mix at its own.
+void TransitionLooper::mix(float* l, float* r, uint32_t n) {
+    const float inv = 1.0f / float(n);
+    float ga = gainLoop_, gb = gainMix_, gaTo = 1.0f, gbTo = 0.0f;
+    if (fade_) {
+        gaTo = 0.0f;
+        gbTo = 1.0f;
+        if (!mixing_) gb = 1.0f;   // the mix starts in this block
+    } else if (mixing_) {
+        const float d = faderTo_ - fader_;
+        fader_ += d > kFaderSlew ? kFaderSlew : d < -kFaderSlew ? -kFaderSlew : d;
+        gaTo = quarterSine(1.0f - fader_);
+        gbTo = quarterSine(fader_);
+    }
+    const float da = (gaTo - ga) * inv, db = (gbTo - gb) * inv;
+    gainLoop_ = gaTo;
+    gainMix_ = gbTo;
+
+    // Catmull-Rom through the four frames around the position: one more is read
+    // per frame passed, straight from the ring outside the loop's faded end.
+    const uint32_t len = len_, plain = len - kLoopFadeFrames, was = loopPosition();
+    uint32_t next = was ? was - 1u : len - 1u, runEnd = 0;
+    const int16_t* s = nullptr;
+    const auto fetch = [&](float& a, float& b) {
+        if (next < runEnd) {
+            a = float(s[0]) * kS16;
+            b = float(s[1]) * kS16;
+            s += 2;
+            ++next;
+            return;
+        }
+        frame(next, a, b);
+        if (++next == len) next = 0;
+        const uint32_t split = cap_ - start_;   // the loop's frame at the ring's start
+        runEnd = next >= plain ? 0u : next < split && split < plain ? split : plain;
+        s = &buf_[2u * (next < split ? start_ + next : next - split)];
+    };
+    float l0, l1, l2, l3, r0, r1, r2, r3;
+    fetch(l0, r0);
+    fetch(l1, r1);
+    fetch(l2, r2);
+    fetch(l3, r3);
+    OT_SDRAM_ACCESS(2u * n + 8u);
+    uint32_t frac = uint32_t(pos_);
+    const uint32_t incFrac = uint32_t(inc_), incInt = uint32_t(inc_ >> 32);
+    float peak = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float f = float(frac) * (1.0f / 4294967296.0f), f2 = f * f, f3 = f2 * f;
+        const float w0 = f2 - 0.5f * (f3 + f), w3 = 0.5f * (f3 - f2), w1 = 1.5f * f3 - 2.5f * f2 + 1.0f;
+        const float w2 = 1.0f - w0 - w1 - w3;
+        const float a = l[i] * gb + (l0 * w0 + l1 * w1 + l2 * w2 + l3 * w3) * ga;
+        const float b = r[i] * gb + (r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3) * ga;
+        ga += da;
+        gb += db;
+        l[i] = a;
+        r[i] = b;
+        const float m = std::fabs(a), q = std::fabs(b);
+        if (m > peak) peak = m;
+        if (q > peak) peak = q;
+        const uint32_t old = frac;
+        frac += incFrac;
+        for (uint32_t k = incInt + (frac < old ? 1u : 0u); k; --k) {
+            l0 = l1, l1 = l2, l2 = l3;
+            r0 = r1, r1 = r2, r2 = r3;
+            fetch(l3, r3);
+        }
+    }
+    const uint32_t p = next >= 3u ? next - 3u : next + len - 3u;   // next is three frames ahead
+    if (p < was) align_ = onBlocks_;                               // the loop started over
+    pos_ = uint64_t(p) << 32 | frac;
+
+    // Two full mixes add up to more than full scale around the middle.
+    if (mixing_ && (peak * guard_ > 1.0f || guard_ < 1.0f)) {
+        float to = guard_ + kGuardRelease;
+        if (to > 1.0f) to = 1.0f;
+        if (to * peak > 1.0f) to = 1.0f / peak;
+        if (fade_) to = 1.0f;   // the mix goes on without it
+        const uint32_t ramp = to < guard_ ? kGuardAttack : n;
+        const float dg = (to - guard_) / float(ramp);
+        float g = guard_;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (i < ramp) g += dg;
+            l[i] *= g;
+            r[i] *= g;
+        }
+        guard_ = to;
+    }
+    if (fade_) release();
 }
 
 }  // namespace ot

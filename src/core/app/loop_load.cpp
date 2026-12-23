@@ -5,11 +5,19 @@
 //             recorded, the looper freezes its end
 //   Frozen    the loop replaces the mix; the main loop stops the sequencer
 //             (no MIDI Stop, the clock runs on) and starts the Open job
-//   Loading   the job runs
+//   Loading   the job runs (Loop Mix: on its own screen, without the popup)
 //   Dropping  the new project starts where the loop next wraps (no MIDI
 //             Start): its Song when the old one played its Song
 //   Holding   the Open failed: the loop plays until another Loop Load, Open,
 //             Play or Stop
+//
+// "Loop Mix" waits for the player instead of Dropping:
+//   Ready     the loop glides to the new project's tempo (pitch included) and
+//             plays on. Where it wraps, the new project starts under it once
+//             the crossfader has left the loop's end, or in its place after
+//             dropLoop()
+//   Mixing    both play, balanced by the crossfader. The loop ends where it
+//             wraps, after dropLoop() or with the crossfader at the other end
 //
 // Audio context: loopLoadDrop() and loopLoadBlock() from App::preBlock. Both
 // sides write the state: the audio side to freeze, to drop and to cancel,
@@ -21,15 +29,19 @@
 #include "app/app.h"
 #include "model/project.h"
 #include "sdram_bss.h"
+#include "sequencer/seq_tables.h"
 
 namespace ot {
 
 namespace {
 OT_SDRAM_BSS char g_loopFolder[mt::kFolderMax + 1];
 OT_SDRAM_BSS char g_loopName[mt::kNameMax + 1];
+OT_SDRAM_BSS char g_loopFrom[mt::kNameMax + 1];   // the project the loop comes from
+constexpr float kMaxBlend = 1.12f;   // tempo ratio: about two semitones
+constexpr float kGlideSteps = 16.0f;
 }  // namespace
 
-bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, void* ctx) {
+bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, void* ctx, bool mix) {
     if (!loopBuffer_ || cfg.clockIn != 0 || rendering_ || sampleBankLent) return false;
     if (!name || !name[0] || std::strlen(name) > mt::kNameMax) return false;
     if (folder && std::strlen(folder) > mt::kFolderMax) return false;
@@ -44,7 +56,11 @@ bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, vo
     std::snprintf(g_loopName, sizeof(g_loopName), "%s", name);
     loopDone_ = done;
     loopCtx_ = ctx;
+    loopMix_ = mix;
+    loopDrop_ = false;
+    loopBlend_ = true;   // until the new tempo is known
     if (holding) {
+        looper.setFader(0.0f);   // turned for the project that failed
         openBehindLoop();
     } else {
         loopBpm_ = seq.effectiveTempo();
@@ -56,14 +72,26 @@ bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, vo
 void App::cancelLoopLoad() {
     if (loopState_ == LoopLoad::Off) return;
     loopState_ = LoopLoad::Off;
-    looper.release();
+    loopDrop_ = false;
+    looper.fadeOut();
     seq.holdTransport(false);
+    seq.holdClock(false);
+    seq.lock(false);
 }
 
+void App::setLoopFader(float x) {
+    if (loopMixing() && loopBlend_) looper.setFader(x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x);
+}
+
+const char* App::loopProjectName() const { return g_loopFrom; }
+const char* App::loopNextName() const { return g_loopName; }
+
 void App::openBehindLoop() {
+    if (loopState_ == LoopLoad::Frozen) std::snprintf(g_loopFrom, sizeof(g_loopFrom), "%s", project.name);
     loopState_ = LoopLoad::Loading;
     seq.holdTransport(true);   // the MIDI slaves keep running
     seq.stop();
+    if (loopMix_) ui.switchTo(kModLoopMix);
     if (!startOpenProject(g_loopFolder, g_loopName, &App::loopLoadOpened, this)) loopLoadOpened(this, false);
     // The job stops the sequencer again on its way: held until it ends.
 }
@@ -81,7 +109,12 @@ void App::loopLoadOpened(void* ctx, bool ok) {
             a.attachSequencer();
         }
         a.loopStops_ = a.seq.stopCount();
-        a.loopState_ = ok ? LoopLoad::Dropping : LoopLoad::Holding;
+        if (ok && a.loopMix_) {
+            a.loopRate_ = 0.0f;
+            a.followTempo();
+            a.seq.lock(true);   // a preview would end the loop
+        }
+        a.loopState_ = !ok ? LoopLoad::Holding : a.loopMix_ ? LoopLoad::Ready : LoopLoad::Dropping;
     }
     if (a.loopDone_) a.loopDone_(a.loopCtx_, ok);
 }
@@ -95,7 +128,8 @@ void App::serviceLoopLoad() {
             break;
         case LoopLoad::Holding:
         case LoopLoad::Dropping:
-            // Play or Stop from the user ends the loop.
+            // Play or Stop from the user ends the loop. Not checked here in
+            // Ready: the audio side may start the mix between the two reads.
             if (seq.isPlaying() || seq.stopCount() != loopStops_) cancelLoopLoad();
             break;
         case LoopLoad::Loading:
@@ -105,29 +139,69 @@ void App::serviceLoopLoad() {
     }
 }
 
-void App::loopLoadDrop() {
-    if (loopState_ == LoopLoad::Off) return;
-    if (sampleBankLent) {   // Games borrowed the memory the loop is in
-        cancelLoopLoad();
-        return;
-    }
-    // Play or Stop from elsewhere: the main loop may be busy, so checked here.
-    if ((loopState_ == LoopLoad::Dropping || loopState_ == LoopLoad::Holding) &&
-        (seq.isPlaying() || seq.stopCount() != loopStops_)) {
-        cancelLoopLoad();
-        return;
-    }
-    if (loopState_ != LoopLoad::Dropping || looper.loopPosition() >= audio::kBlock) return;
+// Ready: the loop glides to the new project's tempo, also when it is edited.
+void App::followTempo() {
+    const float rate = seq.effectiveTempo() / loopBpm_;
+    if (rate == loopRate_) return;
+    loopRate_ = rate;
+    loopBlend_ = rate < kMaxBlend && rate * kMaxBlend > 1.0f;
+    if (!loopBlend_) looper.setFader(0.0f);   // turned while it loaded: only a drop is left
+    looper.glideTo(loopBlend_ ? rate : 1.0f, uint32_t(kGlideSteps * loopStepFrames(loopBpm_)) / audio::kBlock);
+}
+
+void App::startBehindLoop() {
+    seq.lock(false);
+    seq.holdClock(false);
     seq.holdTransport(true);   // no MIDI Start: the slaves never stopped
     if (loopSong_ && project.playlist[0]) seq.playSong(0);
     else seq.play(0);
     seq.holdTransport(false);
-    looper.releaseFading();
-    loopState_ = LoopLoad::Off;
+}
+
+void App::loopLoadDrop() {
+    const LoopLoad state = loopState_;
+    if (state == LoopLoad::Off) return;
+    if (sampleBankLent) {   // Games borrowed the memory the loop is in
+        cancelLoopLoad();
+        looper.release();
+        return;
+    }
+    // Play or Stop from elsewhere: the main loop may be busy, so checked here.
+    const bool stopped = seq.stopCount() != loopStops_;
+    if (state == LoopLoad::Mixing) {
+        if (!seq.isPlaying() || stopped) {
+            cancelLoopLoad();
+            return;
+        }
+        if (looper.atStart() && (loopDrop_ || looper.faderAtEnd())) {
+            cancelLoopLoad();
+            return;
+        }
+        // The loop follows the new project's tempo, also when a step sets it.
+        const float rate = seq.effectiveTempo() / loopBpm_;
+        looper.setRate(rate < 0.5f ? 0.5f : rate > 2.0f ? 2.0f : rate);
+        return;
+    }
+    if (state != LoopLoad::Dropping && state != LoopLoad::Holding && state != LoopLoad::Ready) return;
+    if (seq.isPlaying() || stopped) {
+        cancelLoopLoad();
+        return;
+    }
+    if (state == LoopLoad::Ready) followTempo();
+    if (state == LoopLoad::Holding || !looper.atStart()) return;
+    if (state == LoopLoad::Dropping || loopDrop_) {
+        startBehindLoop();
+        cancelLoopLoad();
+    } else if (loopBlend_ && looper.fader() > 0.0f && !looper.gliding()) {
+        startBehindLoop();
+        loopStops_ = seq.stopCount();
+        looper.startMix();
+        loopState_ = LoopLoad::Mixing;
+    }
 }
 
 // endedSteps: length of the pattern that ended before this block, else 0.
-void App::loopLoadBlock(bool playing, uint32_t endedSteps, float seconds) {
+void App::loopLoadBlock(bool playing, uint32_t endedSteps) {
     if (loopState_ == LoopLoad::Armed) {
         if (!playing) {
             loopState_ = LoopLoad::Off;
@@ -147,9 +221,17 @@ void App::loopLoadBlock(bool playing, uint32_t endedSteps, float seconds) {
         loopBpm_ = bpm;
         loopSong_ = seq.isSongMode();
         loopStops_ = seq.stopCount();
+        loopPulses_ = steps * uint32_t(seq::kTicksPerStep / seq::kTicksPerExtClock);
+        loopPulse_ = 0;
+        seq.holdClock(true);
         loopState_ = LoopLoad::Frozen;
-    } else if (loopState_ != LoopLoad::Off && !playing) {
-        seq.freeClock(seconds, loopBpm_);
+    } else if (looper.frozen()) {
+        // MIDI clock from the loop until the new project starts (holdClock): in
+        // step with what is heard, at any speed. The new project's first clock
+        // takes the place of the loop's.
+        const uint32_t pulse = looper.loopPosition() * loopPulses_ / looper.loopFrames();
+        if (pulse != loopPulse_ && loopState_ != LoopLoad::Mixing) seq.sendClock();
+        loopPulse_ = pulse;
     }
 }
 

@@ -1234,8 +1234,16 @@ int main(int argc, char** argv) {
         looper.freeze(8000);
         const double play = timeBlocks(r, 2000, lineNoise);
         report("loopplay", play);
-        std::printf("  (Loop Load: recording %+.0f %s %+.0f SDRAM acc, playing %+.0f %s %+.0f SDRAM acc per block)\n",
-                    rec - off, kUnit, recAcc - offAcc, play - off, kUnit, gAccPerBlock - offAcc);
+        const double playAcc = gAccPerBlock;
+        looper.setFader(0.5f);
+        looper.startMix();
+        looper.setRate(1.0645f);
+        const double mix = timeBlocks(r, 2000, lineNoise);
+        report("loopmix", mix);
+        std::printf("  (Loop Load: recording %+.0f %s %+.0f SDRAM acc, playing %+.0f %s %+.0f SDRAM acc, "
+                    "mixing %+.0f %s %+.0f SDRAM acc per block)\n",
+                    rec - off, kUnit, recAcc - offAcc, play - off, kUnit, playAcc - offAcc, mix - off, kUnit,
+                    gAccPerBlock - offAcc);
         r.eng->setLoopDeck(nullptr);
     }
     {   // stereo8: the play8 set with stereo instruments (right = other tone)

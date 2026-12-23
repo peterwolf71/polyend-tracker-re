@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
+
+#include "app/project_fields.h"
+#include "ui/screens.h"
 
 using namespace ot;
 
@@ -178,6 +182,7 @@ TEST(open_browser_labels_with_the_option_off_and_on) {
         h.tap(btn::F2);
         CHECK_STR(a.ui.bar.label[7].top, "Open");
         CHECK_STR(a.ui.bar.label[5].top, on ? "Loop Load" : "");
+        CHECK_STR(a.ui.bar.label[4].top, on ? "Loop Mix" : "");
     }
 }
 
@@ -241,4 +246,466 @@ TEST(in_a_song_the_loop_is_the_pattern_that_just_played) {
         CHECK_EQ(a.seq.songPosition(), 1 - pos);
         CHECK(std::fabs(float(a.looper.loopFrames()) - want) <= 1.0f);
     }
+}
+
+namespace {
+// Loop Mix from a project at `from` BPM until "Target" (at `to` BPM) waits.
+void mixTo(Harness& h, float from, float to) {
+    App& a = *h.app;
+    a.project.setTempo(to);
+    CHECK(a.saveProjectAs("Target"));
+    a.project.setTempo(from);
+    CHECK(a.saveProjectAs("Current"));
+    a.cfg.loopLoad = 1;
+    a.cfg.clockOut = 1;
+    a.cfg.transportOut = 1;
+    a.applySequencerSettings();
+    a.applyStreamOption();
+    a.seq.play(0);
+    h.audio.pump(200);
+    h.midi.sent.clear();
+    CHECK(a.startLoopLoad("Projects", "Target", nullptr, nullptr, true));
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    CHECK_STR(a.project.name, "Target");
+    CHECK_STR(a.loopProjectName(), "Current");
+}
+}  // namespace
+
+TEST(loop_mix_waits_for_the_player) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    CHECK(runUntil(h, 2000, [&] { return !a.looper.gliding(); }));
+    CHECK(runUntil(h, 4000, [&] { return a.looper.atStart(); }));
+    h.midi.sent.clear();
+    for (int pass = 0; pass < 3; ++pass) {
+        h.audio.pump(1);
+        CHECK(runUntil(h, 4000, [&] { return a.looper.atStart(); }));
+    }
+    const int steps = int(float(a.looper.loopFrames()) / loopStepFrames(124.0f) + 0.5f);
+    CHECK_EQ(count(h.midi.sent, 0xF8), 3 * 6 * steps);
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);
+    CHECK(!a.seq.isPlaying());
+    CHECK(a.loopBlends());
+    CHECK(std::fabs(a.loopTempo() - 132.0f) < 0.01f);
+}
+
+TEST(the_crossfader_starts_the_new_project_with_the_loop) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    CHECK(runUntil(h, 2000, [&] { return !a.looper.gliding(); }));
+    CHECK(runUntil(h, 2000, [&] { return a.looper.atStart(); }));
+    CHECK(runUntil(h, 2000, [&] { return !a.looper.atStart(); }));
+    a.setLoopFader(0.4f);
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);   // not before the loop starts again
+    int blocks = 0;
+    for (; blocks < 4000 && a.loopLoadState() == App::LoopLoad::Ready; ++blocks) h.audio.pump(1);
+    CHECK(a.loopLoadState() == App::LoopLoad::Mixing);
+    CHECK(a.seq.isPlaying());
+    CHECK(a.looper.frozen());
+    // One block after its start, to the frame.
+    CHECK_EQ(a.looper.loopPosition(), uint32_t(128.0f * 132.0f / 124.0f));
+    CHECK_EQ(count(h.midi.sent, 0xFA), 0);
+    CHECK_EQ(count(h.midi.sent, 0xFC), 0);
+    // Both stay together: after ten passes the loop starts with the pattern.
+    const float step = loopStepFrames(132.0f);
+    const float loopSteps = float(a.looper.loopFrames()) / loopStepFrames(124.0f);
+    const int tenPasses = int(10.0f * loopSteps * step / 128.0f);
+    h.audio.pump(tenPasses - 8);
+    CHECK(!a.looper.atStart());
+    int at = 0;
+    for (; at < 16 && !a.looper.atStart(); ++at) h.audio.pump(1);
+    CHECK(at >= 5 && at <= 9);
+}
+
+TEST(the_loop_ends_at_its_end_with_the_crossfader_on_b) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    a.setLoopFader(1.0f);
+    h.audio.pump(100);
+    CHECK(a.loopLoadState() == App::LoopLoad::Mixing);   // still time to come back
+    a.setLoopFader(0.9f);
+    h.audio.pump(4000);
+    CHECK(a.loopLoadState() == App::LoopLoad::Mixing);
+    a.setLoopFader(1.0f);
+    CHECK(runUntil(h, 4000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+    CHECK(a.seq.isPlaying());
+    CHECK(!a.looper.frozen());
+    h.audio.pump(4);
+    CHECK(a.looper.recorded() > 0u);   // ready for the next one
+    CHECK_EQ(count(h.midi.sent, 0xFC), 0);
+}
+
+TEST(drop_b_replaces_the_loop_before_and_during_the_mix) {
+    for (int mixing = 0; mixing < 2; ++mixing) {
+        Harness h;
+        App& a = *h.app;
+        mixTo(h, 124.0f, 132.0f);
+        if (mixing) {
+            a.setLoopFader(0.3f);
+            CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+            h.audio.pump(20);
+            h.run(10);
+        }
+        a.dropLoop();
+        h.audio.pump(1);
+        CHECK(a.looper.frozen());   // it plays to its end
+        CHECK(runUntil(h, 4000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+        CHECK(a.seq.isPlaying());
+        CHECK_EQ(count(h.midi.sent, 0xFA), 0);
+        CHECK_EQ(count(h.midi.sent, 0xFC), 0);
+    }
+}
+
+TEST(play_on_any_screen_drops_b_while_it_waits) {
+    for (int module : {int(kModPattern), int(kModPerformance), int(kModSong), int(kModInstrument), int(kModLoopMix)}) {
+        Harness h;
+        App& a = *h.app;
+        mixTo(h, 124.0f, 132.0f);
+        CHECK(runUntil(h, 4000, [&] { return a.looper.loopPosition() > a.looper.loopFrames() / 4 &&
+                                             a.looper.loopPosition() < a.looper.loopFrames() / 2; }));
+        a.ui.switchTo(module);
+        h.tap(btn::Play);
+        h.audio.pump(1);
+        CHECK(!a.seq.isPlaying());
+        CHECK(a.looper.frozen());
+        CHECK(runUntil(h, 4000, [&] { return a.seq.isPlaying(); }));
+        CHECK(a.loopLoadState() == App::LoopLoad::Off);
+        CHECK_EQ(count(h.midi.sent, 0xFA), 0);
+        a.seq.stop();
+        a.seq.play(0);
+        CHECK(a.seq.isPlaying());   // unlocked again
+    }
+}
+
+TEST(a_preview_does_not_end_the_loop_that_waits) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.seq.playSelection(0, 0, 0, 0, false);
+    a.seq.record();
+    h.audio.pump(4);
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);
+    CHECK(a.looper.frozen());
+    CHECK(!a.seq.isPlaying());
+    CHECK_EQ(count(h.midi.sent, 0xFC), 0);
+}
+
+TEST(the_loop_follows_a_tempo_edited_while_b_waits) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 100.0f, 140.0f);
+    CHECK(!a.loopBlends());
+    a.project.setTempo(105.0f);
+    h.audio.pump(1);
+    CHECK(a.loopBlends());
+    CHECK(a.looper.gliding());
+    CHECK(runUntil(h, 4000, [&] { return !a.looper.gliding(); }));
+    CHECK(std::fabs(a.loopTempo() - 105.0f) < 0.01f);
+    a.project.setTempo(160.0f);
+    h.audio.pump(1);
+    CHECK(!a.loopBlends());
+    CHECK(runUntil(h, 4000, [&] { return !a.looper.gliding(); }));
+    CHECK(std::fabs(a.loopTempo() - 100.0f) < 0.01f);
+}
+
+// The main loop may take a while to stop the old project behind the loop.
+TEST(no_midi_clock_is_sent_twice_when_the_loop_takes_over) {
+    for (int late = 0; late < 16; ++late) {
+        Harness h;
+        App& a = *h.app;
+        setup(h);
+        a.seq.play(0);
+        h.audio.pump(200);
+        CHECK(a.startLoopLoad("Projects", "Target"));
+        for (int i = 0; i < 4000 && !a.looper.frozen(); ++i) h.audio.pump(1);
+        size_t seen = h.midi.sent.size();
+        const int period = int(loopStepFrames(a.loopTempo()) / 6.0f / 128.0f);
+        int since = 0, clocks = 0;
+        for (int b = 0; b < 120; ++b) {
+            if (b == late) h.run(0);
+            h.audio.pump(1);
+            ++since;
+            if (h.midi.sent.size() == seen) continue;
+            CHECK_EQ(h.midi.sent.size() - seen, size_t(1));
+            seen = h.midi.sent.size();
+            if (clocks++) CHECK(since >= period && since <= period + 1);
+            since = 0;
+        }
+        CHECK(clocks > 10);
+    }
+}
+
+TEST(stop_ends_the_loop_and_the_new_project) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    h.audio.pump(20);
+    a.togglePlay(false);
+    CHECK_EQ(count(h.midi.sent, 0xFC), 1);
+    h.audio.pump(2);
+    CHECK(a.loopLoadState() == App::LoopLoad::Off);
+    CHECK(!a.looper.frozen());
+}
+
+TEST(tempos_too_far_apart_only_drop) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 100.0f, 140.0f);
+    CHECK(!a.loopBlends());
+    a.setLoopFader(0.5f);
+    h.audio.pump(int(2 * a.looper.loopFrames() / 128));
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);
+    CHECK(std::fabs(a.loopTempo() - 100.0f) < 0.01f);
+    a.dropLoop();
+    CHECK(runUntil(h, 4000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+    CHECK(a.seq.isPlaying());
+}
+
+// 24 clocks a beat from the loop, through the glide and into the new project.
+TEST(the_midi_clock_follows_the_loop_without_a_jump) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.setLoopFader(0.5f);
+    size_t seen = h.midi.sent.size();
+    int since = 0, shortest = 1000, longest = 0, clocks = 0, mixed = 0;
+    for (int b = 0; b < 12000 && mixed < 400; ++b) {
+        h.audio.pump(1);
+        ++since;
+        mixed += a.loopLoadState() == App::LoopLoad::Mixing;
+        if (h.midi.sent.size() == seen) continue;
+        CHECK_EQ(h.midi.sent.size() - seen, size_t(1));
+        seen = h.midi.sent.size();
+        if (clocks++) {
+            shortest = std::min(shortest, since);
+            longest = std::max(longest, since);
+        }
+        since = 0;
+    }
+    CHECK_EQ(mixed, 400);
+    // 60 / 124 / 24 s is 6.95 blocks, 60 / 132 / 24 s is 6.53.
+    CHECK(shortest >= 6);
+    CHECK(longest <= 8);
+}
+
+TEST(the_master_eq_changes_with_the_project_that_plays) {
+    Harness h;
+    App& a = *h.app;
+    a.project.setF32(pf::kEqGain, 0.5f);
+    mixTo(h, 124.0f, 132.0f);   // the same EQ in both
+    a.project.setF32(pf::kEqGain, -0.5f);
+    h.run(50);
+    CHECK_EQ(h.audio.dspEq[0], 0.5f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    h.run(50);
+    CHECK_EQ(h.audio.dspEq[0], -0.5f);
+}
+
+TEST(the_loop_mix_screen_opens_with_b_and_leaves_with_the_loop) {
+    Harness h;
+    App& a = *h.app;
+    a.project.setTempo(132.0f);
+    setup(h);
+    a.seq.play(0);
+    h.audio.pump(200);
+    h.tap(btn::File);
+    h.tap(btn::F2);
+    FileScreen& f = *static_cast<FileScreen*>(a.ui.screen(kModFile));
+    while (f.cursor < f.count && std::string(f.entries[f.cursor]) != "Target") ++f.cursor;
+    h.tap(btn::F5);
+    CHECK(a.loopLoadState() == App::LoopLoad::Armed);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    h.run(20);
+    CHECK(a.ui.active() == kModLoopMix);
+    CHECK_STR(a.ui.bar.label[7].top, "Drop B");
+    a.ui.screen(kModLoopMix)->onEncoder(5);
+    CHECK(std::fabs(a.looper.fader() - 0.2f) < 0.001f);
+    h.tap(btn::Pattern);
+    CHECK(a.ui.active() == kModPattern);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    h.tap(btn::File);   // the way back while the loop plays
+    CHECK(a.ui.active() == kModLoopMix);
+    h.tap(btn::F7);     // Stop Loop: the new project goes on
+    h.audio.pump(1);
+    h.run(20);
+    CHECK(a.loopLoadState() == App::LoopLoad::Off);
+    CHECK(a.seq.isPlaying());
+    CHECK(a.ui.active() == kModPattern);
+    h.tap(btn::File);
+    CHECK(a.ui.active() == kModFile);
+}
+
+namespace {
+// Loop Mix asked for in the Open browser, up to the load, which then takes a while.
+void browseAndMix(Harness& h, const char* name, uint8_t key = btn::F5) {
+    App& a = *h.app;
+    setup(h);
+    const std::string pats = std::string("Projects/") + name + "/patterns/pattern_";
+    const std::vector<uint8_t> first = h.fs.files.at(pats + "01.mtp");
+    for (int i = 10; i < 90; ++i) h.fs.files[pats + std::to_string(i) + ".mtp"] = first;
+    h.fs.readLatencyClockMs = &h.clock.ms;
+    h.fs.readLatencyMs = 20;
+    a.seq.play(0);
+    h.audio.pump(200);
+    h.tap(btn::File);
+    h.tap(btn::F2);
+    h.run(10);
+    FileScreen& f = *static_cast<FileScreen*>(a.ui.screen(kModFile));
+    while (f.cursor < f.count && std::string(f.entries[f.cursor]) != name) ++f.cursor;
+    CHECK(f.cursor < f.count);
+    h.tap(key);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Loading; }));
+    CHECK(a.jobBusy());
+}
+bool shows(Harness& h, const char* s) {
+    h.app->ui.render();
+    for (auto& l : h.disp.last)
+        if (l.find(s) != std::string::npos) return true;
+    return false;
+}
+}  // namespace
+
+TEST(the_loop_mix_screen_can_be_played_while_b_loads) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    CHECK(a.ui.active() == kModLoopMix);
+    CHECK(!a.ui.progressOpen());
+    CHECK(shows(h, "Loading "));
+    CHECK(shows(h, "Target"));
+    h.enc(5);
+    h.run(0);
+    CHECK(a.jobBusy());
+    CHECK(std::fabs(a.looper.fader() - 0.2f) < 0.001f);
+    // No other screen: the project is half there.
+    for (uint8_t key : {btn::Pattern, btn::File, btn::Config, btn::Rec, btn::Delete}) h.tap(key);
+    h.run(0);
+    CHECK(a.jobBusy());
+    CHECK(a.ui.active() == kModLoopMix);
+    CHECK(!a.editMode);
+    // B then comes in by itself, at the crossfader's place.
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    CHECK(a.ui.active() == kModLoopMix);
+    CHECK_STR(a.project.name, "Target");
+    CHECK(std::fabs(a.looper.fader() - 0.2f) < 0.001f);
+    h.tap(btn::Pattern);
+    h.run(0);
+    CHECK(a.ui.active() == kModPattern);
+}
+
+TEST(drop_b_while_it_loads_starts_it_once_loaded) {
+    for (uint8_t key : {btn::F8, btn::Play}) {
+        Harness h;
+        App& a = *h.app;
+        browseAndMix(h, "Target");
+        h.midi.sent.clear();
+        h.tap(key);
+        h.run(0);
+        CHECK(a.jobBusy());
+        CHECK(a.loopDropping());
+        CHECK(a.looper.frozen());
+        CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+        CHECK(a.seq.isPlaying());
+        CHECK_STR(a.project.name, "Target");
+        CHECK_EQ(count(h.midi.sent, 0xFA), 0);
+        CHECK_EQ(count(h.midi.sent, 0xFC), 0);
+        h.run(20);
+        CHECK(a.ui.active() == kModPattern);
+    }
+}
+
+TEST(stop_loop_while_b_loads_leaves_the_load_under_its_popup) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    h.midi.sent.clear();
+    h.tap(btn::F7);
+    h.run(0);
+    CHECK(a.loopLoadState() == App::LoopLoad::Off);
+    CHECK(a.jobBusy());
+    CHECK(a.ui.progressOpen());
+    CHECK_EQ(count(h.midi.sent, 0xFC), 1);
+    CHECK(runUntil(h, 8000, [&] { return !a.jobBusy(); }));
+    CHECK(!a.looper.frozen());
+    CHECK(!a.ui.progressOpen());
+    CHECK(!a.seq.isPlaying());
+    CHECK_STR(a.project.name, "Target");
+    CHECK(a.ui.active() == kModPattern);
+}
+
+TEST(a_failed_loop_mix_goes_back_to_the_list) {
+    Harness h;
+    App& a = *h.app;
+    badProject(a);
+    a.cfg.loopLoad = 1;
+    a.seq.stop();
+    setup(h);
+    a.seq.play(0);
+    h.audio.pump(200);
+    h.tap(btn::File);
+    h.tap(btn::F2);
+    h.run(10);
+    FileScreen& f = *static_cast<FileScreen*>(a.ui.screen(kModFile));
+    while (f.cursor < f.count && std::string(f.entries[f.cursor]) != "Bad") ++f.cursor;
+    h.tap(btn::F5);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Holding; }));
+    h.run(20);
+    CHECK(a.ui.active() == kModFile);
+    CHECK_EQ(f.state, 1);
+    CHECK(a.looper.frozen());
+    // Another one, behind the same loop.
+    for (f.cursor = 0; std::string(f.entries[f.cursor]) != "Target";) ++f.cursor;
+    h.tap(btn::F5);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    CHECK(a.ui.active() == kModLoopMix);
+    CHECK(a.looper.fader() == 0.0f);
+}
+
+TEST(loop_load_keeps_its_popup) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target", btn::F6);
+    h.run(0);
+    CHECK(a.jobBusy());
+    CHECK(a.ui.progressOpen());
+    CHECK(a.ui.active() == kModFile);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+    CHECK(a.seq.isPlaying());
+    CHECK(a.ui.active() == kModPattern);
+}
+
+TEST(a_crossfader_turned_for_a_tempo_too_far_goes_back) {
+    Harness h;
+    App& a = *h.app;
+    a.project.setTempo(140.0f);
+    CHECK(a.saveProjectAs("Fast"));
+    a.project.setTempo(100.0f);
+    browseAndMix(h, "Fast");
+    h.enc(5);
+    h.run(0);
+    CHECK(a.looper.fader() > 0.0f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    h.audio.pump(1);
+    CHECK(!a.loopBlends());
+    CHECK(a.looper.fader() == 0.0f);
+}
+
+TEST(stop_loop_before_b_plays_stops_the_slaves_too) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.ui.switchTo(kModLoopMix);
+    h.tap(btn::F7);
+    h.audio.pump(2);
+    CHECK(a.loopLoadState() == App::LoopLoad::Off);
+    CHECK(!a.seq.isPlaying());
+    CHECK_EQ(count(h.midi.sent, 0xFC), 1);
 }

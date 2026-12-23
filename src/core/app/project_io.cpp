@@ -963,6 +963,7 @@ void App::estimateJobTotal() {
 
 void App::jobProgress() {
     if (!pj_.popup || pj_.op == JobOp::None) return;
+    if (loopMixLoading()) return;   // [I] its screen shows the progress and stays usable
     ui.setProgress(pj_.title, jobPercent());
 }
 

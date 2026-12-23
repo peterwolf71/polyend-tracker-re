@@ -552,11 +552,31 @@ public:
     // runs from loop() once the job has finished.
     using JobDoneFn = void (*)(void* ctx, bool ok);
     // [I] Loop Load (app/loop_load.cpp). False: not possible now (option off,
-    // external clock, pattern stopped, project too big).
-    enum class LoopLoad : uint8_t { Off, Armed, Frozen, Loading, Dropping, Holding };
-    bool startLoopLoad(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr);
+    // external clock, pattern stopped, project too big). mix: Loop Mix, the new
+    // project waits for the crossfader or dropLoop().
+    enum class LoopLoad : uint8_t { Off, Armed, Frozen, Loading, Dropping, Holding, Ready, Mixing };
+    bool startLoopLoad(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr,
+                       bool mix = false);
     void cancelLoopLoad();
     LoopLoad loopLoadState() const { return loopState_; }
+    // Loop Mix is on: its screen has the crossfader (ui/screen_loop_mix.cpp).
+    bool loopMixing() const {
+        return loopState_ == LoopLoad::Ready || loopState_ == LoopLoad::Mixing || loopMixLoading();
+    }
+    // ... and the new project still loads behind the loop: the crossfader and
+    // dropLoop() are already taken, for when it is there.
+    bool loopMixLoading() const { return loopState_ == LoopLoad::Loading && loopMix_; }
+    // Where the loop next starts over, it ends and the new project plays alone.
+    void dropLoop() { loopDrop_ = true; }
+    bool loopDropping() const { return loopDrop_; }
+    // Crossfader 0 (loop) .. 1 (new project). Off the loop's end it starts the
+    // new project under the loop; at the other end the loop stops at its end.
+    void setLoopFader(float x);
+    // False: the tempos are too far apart to play together, only to drop.
+    bool loopBlends() const { return loopBlend_; }
+    float loopTempo() const { return loopBpm_ * looper.rate(); }
+    const char* loopProjectName() const;   // the one the loop comes from
+    const char* loopNextName() const;      // the one that opens
     bool startOpenProject(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr);
     bool startSaveProjectAs(const char* nameOrPath, JobDoneFn done = nullptr, void* ctx = nullptr);
     bool startSaveProject(JobDoneFn done = nullptr, void* ctx = nullptr);
@@ -803,14 +823,24 @@ private:
     volatile LoopLoad loopState_ = LoopLoad::Off;
     uint8_t loopStops_ = 0;
     float loopBpm_ = 0.0f;
+    float loopRate_ = 0.0f;   // new tempo / loopBpm_, as last seen in Ready
     bool loopSong_ = false;   // the loop comes from Song mode
+    bool loopMix_ = false;    // asked for as Loop Mix
+    bool loopBlend_ = false;
+    volatile bool loopDrop_ = false;
+    uint32_t loopPulses_ = 0, loopPulse_ = 0;   // MIDI clocks in the loop; the last one passed
     JobDoneFn loopDone_ = nullptr;
     void* loopCtx_ = nullptr;
     void openBehindLoop();
     static void loopLoadOpened(void* ctx, bool ok);
     void serviceLoopLoad();
     void loopLoadDrop();
-    void loopLoadBlock(bool playing, uint32_t endedSteps, float seconds);
+    void loopLoadBlock(bool playing, uint32_t endedSteps);
+    void startBehindLoop();
+    void followTempo();
+    bool loopAlone() const {
+        return loopState_ == LoopLoad::Loading || loopState_ == LoopLoad::Dropping || loopState_ == LoopLoad::Ready;
+    }
     void serviceStreams(uint32_t nowMs);
     // Head-only loading (project_io.cpp): the bank samples a slot needs (and
     // whether it streams), its bank ranges, and the bind at the end.

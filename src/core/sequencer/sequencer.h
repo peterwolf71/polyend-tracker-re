@@ -79,8 +79,12 @@ public:
     void processElapsed(float seconds);
     // [I] Loop Load: while held, no MIDI Start / Stop goes out.
     void holdTransport(bool hold) { holdTransport_ = hold; }
-    // [I] MIDI clock at `bpm` for a block in which the sequencer is stopped.
-    void freeClock(float seconds, float bpm);
+    // [I] While held, the MIDI clock is the loop's: sendClock() for each one.
+    void holdClock(bool hold) { holdClock_ = hold; }
+    void sendClock();
+    // [I] Loop Mix: while locked, nothing starts the sequencer (Play, a step or
+    // selection preview, Record): it waits for the loop.
+    void lock(bool on) { locked_ = on; }
     void setSuspended(bool s) { suspended_ = s; }
     void setRendering(bool r) { rendering_ = r; }
 
@@ -412,8 +416,8 @@ private:
     bool breakPreloadDone_ = false;
     uint8_t zPend_ = 0;   // [OT] bit s: slot s left to step 0's Z at a loop end (applyZ unsent)
     uint8_t stops_ = 0;   // [OT] stopCount()
-    bool holdTransport_ = false;
-    float freeClockUs_ = 0.0f;
+    bool holdTransport_ = false, holdClock_ = false;
+    volatile bool locked_ = false;
     bool expectSent_ = false;   // [OT] expectAt_ holds an announced step start
 
     // clock

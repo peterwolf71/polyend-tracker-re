@@ -216,7 +216,7 @@ void App::preBlock(float seconds) {
         // [I] Loop Load records only while playing, and not while Games has
         // borrowed the sample memory the ring lives in.
         looper.setRecording(playing && !sampleBankLent);
-        loopLoadBlock(playing, uint32_t(ended), seconds);
+        loopLoadBlock(playing, uint32_t(ended));
         resampleWasPlaying_ = playing;
         resampleLastStep_ = st;
         if (resampler.busy()) {
@@ -502,7 +502,9 @@ void App::loop() {
     if (jobBusy()) serviceProjectJob();
     else if (!sampleBankLent && now - lastAutosave_ >= kAutosaveMs) startAutosave();
     ui.update(now);
-    if (hal_.audio) {   // spec 18 §1: Master EQ / Bass Boost / Space on the codec DAP
+    // [I] Not while the old project's loop still plays alone (Loop Load): its
+    // EQ stays until the new project starts.
+    if (hal_.audio && !loopAlone()) {   // spec 18 §1: Master EQ / Bass Boost / Space on the codec DAP
         float eq[5];
         for (int b = 0; b < 5; ++b) eq[b] = project.f32(pf::kEqGain + 4 * uint32_t(b));
         hal_.audio->applyMasterDsp(eq, project.u8(pf::kBassBoost), project.u8(pf::kSpace));

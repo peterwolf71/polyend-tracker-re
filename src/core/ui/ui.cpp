@@ -681,6 +681,7 @@ void Ui::switchTo(int module, int opt) {
             opt = s + 1;
         }
     }
+    if (module == kModFile && app.loopMixing()) module = kModLoopMix;   // [I]
     Screen* next = screen(module);
     if (!next) return;
     // spec 05 §1.5 switching procedure.
@@ -856,6 +857,8 @@ void Ui::dispatchButton(uint8_t id, uint8_t state) {
         return;
     }
     if (!s || progressOpen_) return;
+    // [I] Loop Mix, while the new project loads: only its own screen acts.
+    if (app.loopMixLoading() && !btn::isFKey(id) && id != btn::Shift && id != btn::Play) return;
     // Up / Down while Master is held act on its hold state like the Jog
     // (manual p.16; MANUAL_AUDIT_2026-10-23 #3).
     if (state == kPress && id != enterKey_)
@@ -956,6 +959,16 @@ void Ui::dispatchButton(uint8_t id, uint8_t state) {
             case btn::Down: picker.move(12); return;
             default: break;
         }
+    }
+    // [I] Loop Mix: Play on any screen starts the project that waits, where the
+    // loop starts over.
+    if (id == btn::Play && (app.loopLoadState() == App::LoopLoad::Ready || app.loopMixLoading())) {
+        if (state == kPress && !app.loopDropping()) {
+            const bool loading = app.loopMixLoading();
+            app.dropLoop();
+            notify(loading ? "B starts as soon as it is loaded" : "B starts when the loop starts again");
+        }
+        return;
     }
     s->onButton(id, state);
 }

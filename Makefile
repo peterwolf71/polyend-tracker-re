@@ -129,6 +129,7 @@ OBJS      := $(patsubst %,$(BUILD)/%.o,$(CORE_C) $(CORE_CXX) $(APP_C) $(APP_CXX)
 OS_DIRS   := src/core/ui/% src/core/app/% src/hal/% src/core/games/% src/core/formats/% \
              third_party/fatfs/%
 O2_KEEP   := src/core/app/app.cpp src/core/app/capture.cpp src/core/app/render.cpp \
+             src/core/app/transition_looper.cpp \
              src/core/games/session.cpp \
              src/hal/ft81x.cpp src/hal/sdhc.cpp src/hal/sdram_cache.cpp src/hal/audio_sgtl5000.cpp \
              src/hal/diag.cpp src/hal/board.cpp src/hal/usb_storage.cpp

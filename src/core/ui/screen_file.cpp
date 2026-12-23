@@ -30,7 +30,7 @@ OT_SDRAM_BSS char g_openFolder[ProjectBrowser::kPathMax + 1];
 char g_openName[ProjectBrowser::kNameCap];
 int g_openRecent = 0;
 int g_openKind = 2;
-bool g_openLoop = false;   // [I] the Open was asked for as Loop Load
+uint8_t g_openLoop = 0;   // [I] 1: the Open was asked for as Loop Load, 2: as Loop Mix
 
 char g_saveName[mt::kNameMax + 1];
 App* g_app = nullptr;   // the File screen's App (static keyboard callbacks)
@@ -42,11 +42,13 @@ void openDone(void* ctx, bool ok) {
     App& a = *g_app;
     if (!ok) {
         a.ui.notify("Cannot open project");
+        // [I] The loop holds: back to the list, for another project.
+        if (a.ui.active() == kModLoopMix) a.ui.switchTo(kModFile);
         return;
     }
     a.ui.notify(a.lastJobErrors() ? "Opened; some files could not be read" : "Project opened");
     s->state = 0;
-    a.ui.switchTo(kModPattern);
+    if (!a.loopMixing()) a.ui.switchTo(kModPattern);   // [I] else on its screen since the loop started
 }
 
 bool recentPath(App& a, int index, char* folder, int fcap, char* name, int ncap) {
@@ -349,7 +351,10 @@ void FileScreen::refreshBar() {
         if (state == 1) {
             const bool can = sd ? projBrowser().isProject(cursor) : recentCount_ > 0;
             b.set(7, "Open", nullptr, can);
-            if (app_.loopBuffer()) b.set(5, "Loop Load", nullptr, can);   // [I]
+            if (app_.loopBuffer()) {   // [I]
+                b.set(4, "Loop Mix", nullptr, can);
+                b.set(5, "Loop Load", nullptr, can);
+            }
         } else {
             b.set(7, "Save");
         }
@@ -476,7 +481,7 @@ void FileScreen::doOpenSelected() {
     App& a = app_;
     g_app = &a;
     if (g_openLoop) {   // [I] Loop Load
-        if (a.startLoopLoad(g_openFolder, g_openName, openDone, this)) ui_.notify("Loop Load armed");
+        if (a.startLoopLoad(g_openFolder, g_openName, openDone, this, g_openLoop == 2)) ui_.notify("Loop Load armed");
         else ui_.notify("Loop Load needs a playing pattern");
         return;
     }
@@ -731,12 +736,13 @@ void FileScreen::onButton(uint8_t id, uint8_t st) {
                     if (id == btn::F8) openSaveKeyboard(*this, a, a.project.name);
                     break;
                 }
-                g_openLoop = false;
+                g_openLoop = 0;
                 openAction();
                 break;
+            case btn::F5:   // [I] Loop Mix
             case btn::F6:   // [I] Loop Load
                 if (state != 1 || !a.loopBuffer()) break;
-                g_openLoop = true;
+                g_openLoop = id == btn::F5 ? 2 : 1;
                 openAction();
                 break;
             case btn::F3: {   // Delete project / folder (0x454ec)

@@ -839,18 +839,9 @@ void AudioEngine::renderBlock(bool offline, int16_t* master, StemBlock* stems) {
         }
         tap->tapBlock(tl, tr, kBlock);
     }
-    if (ILoopDeck* const deck = offline ? nullptr : loopDeck_) {
-        if (deck->playBlock(limOutL, limOutR, kBlock)) limL = limR = true;
-        else {
-            deck->tapBlock(limL ? limOutL : nullptr, limR ? limOutR : nullptr, kBlock);
-            if (deck->tailPending()) {
-                if (!limL) zeroFloats(limOutL, kBlock);
-                if (!limR) zeroFloats(limOutR, kBlock);
-                deck->mixTail(limOutL, limOutR, kBlock);
-                limL = limR = true;
-            }
-        }
-    }
+    // [I] A silent limiter has written zeros.
+    if (ILoopDeck* const deck = offline ? nullptr : loopDeck_)
+        if (deck->loopBlock(limOutL, limOutR, kBlock)) limL = limR = true;
     // 8. OUT mixers (§5.4, mode 0): limiter * master volume + file preview
     //    (input 1) + metronome (input 5, SEND[metronomeVolume], after the
     //    limiter and master volume, centred; spec 07 Q10).

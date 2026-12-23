@@ -1247,9 +1247,12 @@ void Sequencer::startPlayback(int startStep, bool keepSongMode, bool afterCountI
     sendRealtime(settings_.transportOut, 0xFA);
 }
 
-void Sequencer::play(int startStep) { startPlayback(startStep, false, false); }
+void Sequencer::play(int startStep) {
+    if (!locked_) startPlayback(startStep, false, false);
+}
 
 void Sequencer::userPlay(int startStep) {
+    if (locked_) return;
     if (settings_.clockIn != 0 && !rendering_) {
         armed_ = true;  // wait for external Start (spec 03 §4.3)
         return;
@@ -1258,6 +1261,7 @@ void Sequencer::userPlay(int startStep) {
 }
 
 void Sequencer::playSong(int position) {
+    if (locked_) return;
     if (!project_) { play(0); return; }
     const int pos = clampi(position, 0, kSongSlots - 1);
     uint8_t num = project_->playlist[pos];
@@ -1276,6 +1280,7 @@ void Sequencer::playSong(int position) {
 }
 
 void Sequencer::playSelection(int stepStart, int stepEnd, int trackStart, int trackEnd, bool loop) {
+    if (locked_) return;
     const uint8_t savedOut = settings_.transportOut;
     if (!loop) settings_.transportOut = 0;  // 0xFA only when looping
     startPlayback(stepStart, false, false);
@@ -1389,6 +1394,7 @@ void Sequencer::stop() {
 
 void Sequencer::record() {
     // spec 03 §2.1 Record start [FW:0x113dc].
+    if (locked_) return;
     recording_ = true;
     releaseAllNotes();
     if (settings_.clockIn != 0 && !rendering_) {
@@ -1513,16 +1519,17 @@ void Sequencer::onStop() {
 // MIDI output helpers (spec 03 §4.1, §4.4)
 // ---------------------------------------------------------------------------
 
-void Sequencer::freeClock(float seconds, float bpm) {
-    if (!(bpm > 0.0f)) return;
-    const float period = float(kTicksPerExtClock) * 312500.0f / bpm / 12.0f;
-    for (freeClockUs_ += seconds * 1e6f; freeClockUs_ >= period; freeClockUs_ -= period)
-        sendRealtime(settings_.clockOut, 0xF8);
+void Sequencer::sendClock() {
+    const bool held = holdClock_;
+    holdClock_ = false;
+    sendRealtime(settings_.clockOut, 0xF8);
+    holdClock_ = held;
 }
 
 void Sequencer::sendRealtime(uint8_t ports, uint8_t byte) {
     if (rendering_ || !sink_ || !(ports & 3)) return;
     if (holdTransport_ && (byte == 0xFA || byte == 0xFC)) return;
+    if (holdClock_ && byte == 0xF8) return;
     sink_->midiSend(uint8_t(ports & 3), &byte, 1);
 }
 

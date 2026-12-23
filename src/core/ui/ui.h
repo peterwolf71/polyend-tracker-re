@@ -40,7 +40,8 @@ enum Module : int8_t {
     kModGames = 11,          // spec 14 §1.1 (no module key; File F7)
     kModMaster = 12,
     kModResample = 13,       // [I] live resampling (no module key; Sample Recorder prompt)
-    kModCount = 14,
+    kModLoopMix = 14,        // [I] Loop Mix crossfader (no module key; File while a loop plays)
+    kModCount = 15,
     kModNone = -1,
 };
 

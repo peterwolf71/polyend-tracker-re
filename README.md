@@ -220,8 +220,26 @@ plays, pick the next project in File > Open and press Loop Load (F6).
 - If the project fails to open, the loop keeps playing until Play, Stop, New or
   another Open.
 
+**Loop Mix** (F5 in the same browser) lets the two projects play together. The
+new project opens behind the loop and waits, on a screen with a crossfader. The
+screen shows as soon as the loop plays, with the progress of the load; its controls
+work from then on (the other screens come back once the project is there):
+
+- The loop moves to the new project's tempo, its pitch with it.
+- Turn the encoder (Shift: fine) away from A: the new project starts from the top
+  under the loop, where the loop next starts over. The loop follows its tempo.
+- With the crossfader at B (100 %), the loop ends when it next starts over.
+- Drop B (F8, or Play while B waits): the loop ends when it next starts over and B
+  plays at full level from there.
+- While B waits, Play means Drop B on every screen, and previews and Record do
+  nothing.
+- Stop Loop (F7) ends the loop at once. File comes back to this screen from
+  another one while the loop plays.
+- Tempos more than 12 % apart don't mix: only Drop B is left.
+
 Limits: internal clock only; delay and reverb tails of the old project are not
-kept; the new project's master EQ applies to the loop as soon as it is loaded.
+kept; the master EQ is the old project's until the new one starts, then the new
+one's for both; no new Loop Load until the loop has ended.
 
 ## Install
 

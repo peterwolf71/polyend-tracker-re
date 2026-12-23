@@ -172,14 +172,13 @@ public:
 };
 
 // [I] Loop Load (app/transition_looper.h): records the master and, once it
-// holds a loop, plays it in place of the mix.
-class ILoopDeck : public IResampleTap {
+// holds a loop, plays it in place of the mix or together with it.
+class ILoopDeck {
 public:
-    // False: nothing to play, the engine's mix goes out (and is tapped).
-    virtual bool playBlock(float* l, float* r, uint32_t frames) = 0;
-    // The end of a loop just dropped, to add over the mix (not tapped).
-    virtual bool tailPending() const = 0;
-    virtual void mixTail(float* l, float* r, uint32_t frames) = 0;
+    virtual ~ILoopDeck() = default;
+    // l / r: the block's mix after the limiter (zeros when silent). True: the
+    // deck changed it.
+    virtual bool loopBlock(float* l, float* r, uint32_t frames) = 0;
 };
 
 class AudioEngine : public ISequencerSink {

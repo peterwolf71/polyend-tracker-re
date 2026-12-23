@@ -957,6 +957,28 @@ private:
     uint32_t lastMeterAt_ = 0;
 };
 
+// [I] Loop Mix (app/loop_load.cpp, screen_loop_mix.cpp): the crossfader between
+// the loop of the old project and the new one. Encoder: crossfader; F7 Stop
+// Loop, F8 Drop B. Shown from the moment the loop takes over: while the new
+// project loads it replaces the progress popup and is the only screen
+// (Ui::dispatchButton). Leaves for the Pattern screen when the loop is over.
+class LoopMixScreen final : public Screen {
+public:
+    using Screen::Screen;
+    const char* name() const override { return "Loop Mix"; }
+    void start(int opt) override;
+    void update(uint32_t now) override;
+    void draw(Gfx& g) override;
+    void onButton(uint8_t id, uint8_t state) override;
+    void onPad(uint8_t pad, uint8_t state) override { (void)pad; (void)state; }
+    bool padsPlayNotes() const override { return false; }
+    void padLeds(uint8_t* levels) override { (void)levels; }
+    void onEncoder(int d) override;
+
+private:
+    uint32_t shown_ = 0;
+};
+
 // ---------------------------------------------------------------------------
 // Synth slots (2.x WP-G; Tracker Mini manual p.147-153, docs/MINI_PLAN.md §3
 // UI). One screen with four views over slot `slot` (instruments 64..66):
