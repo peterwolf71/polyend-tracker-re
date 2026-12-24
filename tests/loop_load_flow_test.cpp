@@ -601,6 +601,33 @@ TEST(the_loop_mix_screen_can_be_played_while_b_loads) {
     CHECK(a.ui.active() == kModPattern);
 }
 
+TEST(f1_and_f2_choose_what_the_encoder_turns) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    h.tap(btn::F2);
+    h.enc(-5);
+    h.run(0);
+    CHECK(a.jobBusy());   // already while it loads
+    CHECK(std::fabs(a.looper.filter() + 0.2f) < 0.001f);
+    CHECK(a.looper.fader() == 0.0f);
+    CHECK(a.ui.bar.label[1].highlight);
+    h.enc(5);
+    h.run(0);
+    CHECK(a.looper.filter() == 0.0f);   // the centre exactly
+    h.enc(3);
+    h.tap(btn::F2);   // again: off
+    CHECK(a.looper.filter() == 0.0f);
+    h.enc(3);
+    h.tap(btn::F1);
+    h.enc(5);
+    h.run(0);
+    CHECK(std::fabs(a.looper.filter() - 0.12f) < 0.001f);
+    CHECK(std::fabs(a.looper.fader() - 0.2f) < 0.001f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    CHECK(std::fabs(a.looper.filter() - 0.12f) < 0.001f);   // it stays on
+}
+
 TEST(drop_b_while_it_loads_starts_it_once_loaded) {
     for (uint8_t key : {btn::F8, btn::Play}) {
         Harness h;

@@ -965,8 +965,8 @@ private:
 };
 
 // [I] Loop Mix (app/loop_load.cpp, screen_loop_mix.cpp): the crossfader between
-// the loop of the old project and the new one. Encoder: crossfader; F7 Stop
-// Loop, F8 Drop B. Shown from the moment the loop takes over: while the new
+// the loop of the old project and the new one, and a filter on the loop. F1 / F2
+// choose what the encoder turns (F2 again: filter off); F7 Stop Loop, F8 Drop B. Shown from the moment the loop takes over: while the new
 // project loads it replaces the progress popup and is the only screen
 // (Ui::dispatchButton). Leaves for the Pattern screen when the loop is over.
 class LoopMixScreen final : public Screen {
@@ -984,6 +984,7 @@ public:
 
 private:
     uint32_t shown_ = 0;
+    bool filter_ = false;   // the encoder turns the filter, not the crossfader
 };
 
 // ---------------------------------------------------------------------------

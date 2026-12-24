@@ -230,6 +230,8 @@ work from then on (the other screens come back once the project is there):
 - The loop moves to the new project's tempo, its pitch with it.
 - Turn the encoder (Shift: fine) away from A: the new project starts from the top
   under the loop, where the loop next starts over. The loop follows its tempo.
+- The filter on the loop: F2, then the encoder. Left of the centre a low-pass, right
+  of it a high-pass; F2 again turns it off, F1 goes back to the crossfader.
 - With the crossfader at B (100 %), the loop ends when it next starts over.
 - Drop B (F8, or Play while B waits): the loop ends when it next starts over and B
   plays at full level from there.

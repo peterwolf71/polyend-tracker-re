@@ -6,12 +6,13 @@
 //
 // Audio context: loopBlock() (the engine's loop deck, after the mix) and all
 // of the rest except setBuffer() (main loop, only while the deck is detached)
-// and glideTo(), setFader() and fadeOut(), which leave a request.
+// and glideTo(), setFader(), setFilter() and fadeOut(), which leave a request.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 
+#include "audio/dsp.h"
 #include "audio/engine.h"
 
 namespace ot {
@@ -30,6 +31,10 @@ float loopStepFrames(float bpm);
 // Loop length in steps: the pattern, else it halved as long as that stays a
 // whole number of steps. 0: nothing fits.
 uint32_t loopSteps(uint32_t patternSteps, float bpm, uint32_t maxFrames);
+
+// Cutoff of the DJ filter at x: a low-pass from 18 kHz at the centre to 100 Hz
+// at -1, a high-pass from 20 Hz to 8 kHz at 1.
+float loopFilterHz(float x);
 
 class TransitionLooper final : public audio::ILoopDeck {
 public:
@@ -78,11 +83,18 @@ public:
     void setFader(float x) { faderTo_ = x; }
     float fader() const { return faderTo_; }
     bool faderAtEnd() const { return fader_ >= 1.0f; }
+    // DJ filter on the loop, not on the mix: -1 low-pass .. 0 off .. 1 high-pass.
+    void setFilter(float x) { filterTo_ = x; }
+    float filter() const { return filterTo_; }
 
 private:
     void frame(uint32_t p, float& a, float& b) const;
     void stepRate();
-    void mix(float* l, float* r, uint32_t n);
+    void play(float* l, float* r, uint32_t n);
+    void applyFilter(float* l, float* r, uint32_t n);
+    template <int kType>
+    void runFilter(float* l, float* r, uint32_t n, const audio::FiltCoef& t, float wetTo);
+    void mix(float* l, float* r, const float* a, const float* b, uint32_t n);
 
     int16_t* buf_ = nullptr;
     uint32_t cap_ = 0;
@@ -100,6 +112,9 @@ private:
     float fader_ = 0.0f;
     float gainLoop_ = 1.0f, gainMix_ = 0.0f;   // at the end of the last block
     float guard_ = 1.0f;                       // keeps the sum under full scale
+    volatile float filterTo_ = 0.0f;
+    float filter_ = 0.0f, wet_ = 0.0f;   // at the end of the last block
+    audio::SampleFilter svf_[2];         // left, right; the coefficients in the first
     bool recording_ = false;
     volatile bool fade_ = false;
     bool mixing_ = false;

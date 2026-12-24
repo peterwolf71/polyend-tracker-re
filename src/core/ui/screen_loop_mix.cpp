@@ -9,9 +9,10 @@
 namespace ot {
 
 namespace {
-constexpr int kFaderX = 100, kFaderW = 600, kFaderY = 240, kFaderH = 40;
-constexpr int kLoopY = 300, kLoopH = 6;   // position in the loop
-constexpr int kLoadY = 200;               // progress of the load
+constexpr int kFaderX = 100, kFaderW = 600, kFaderY = 236, kFaderH = 36;
+constexpr int kFilterY = 296, kFilterH = 16;
+constexpr int kLoopY = 180, kLoopH = 6;   // position in the loop
+constexpr int kLoadY = 134;               // progress of the load
 constexpr float kDetent = 0.04f, kFine = 0.01f;
 
 void split(Gfx& g, int y, int h, int w, uint32_t left, uint32_t right) {
@@ -31,13 +32,16 @@ void split(Gfx& g, int y, int h, int w, uint32_t left, uint32_t right) {
 void LoopMixScreen::start(int opt) {
     (void)opt;
     shown_ = 0;
+    filter_ = false;
     ui_.bar.clear();
     ui_.bar.set(6, "Stop Loop");
     ui_.bar.set(7, "Drop B");
 }
 
 void LoopMixScreen::onEncoder(int d) {
-    app_.setLoopFader(app_.looper.fader() + float(d) * (ui_.shift() ? kFine : kDetent));
+    const float by = float(d) * (ui_.shift() ? kFine : kDetent);
+    if (filter_) app_.setLoopFilter(app_.looper.filter() + by);
+    else app_.setLoopFader(app_.looper.fader() + by);
 }
 
 void LoopMixScreen::onButton(uint8_t id, uint8_t st) {
@@ -48,6 +52,9 @@ void LoopMixScreen::onButton(uint8_t id, uint8_t st) {
         const bool alone = !app_.seq.isPlaying();
         if (!alone || app_.loopMixLoading()) app_.cancelLoopLoad();   // the job goes on, under its popup
         if (alone) app_.seq.stop();
+    } else if (st == kPress && (id == btn::F1 || id == btn::F2)) {
+        if (filter_ && id == btn::F2) app_.setLoopFilter(0.0f);
+        filter_ = id == btn::F2;
     } else {
         Screen::onButton(id, st);
     }
@@ -79,26 +86,43 @@ void LoopMixScreen::draw(Gfx& g) {
     char t[48];
     std::snprintf(t, sizeof(t), "%d %%", int(x * 100.0f + 0.5f));
     ui_.bar.set(0, "Crossfader", t, a.loopBlends());
+    const float f = a.looper.filter();
+    if (f == 0.0f) {
+        std::snprintf(t, sizeof(t), "Off");
+    } else {
+        const float hz = loopFilterHz(f);
+        std::snprintf(t, sizeof(t), hz < 1000.0f ? "%s %.0f" : "%s %.1fk", f < 0.0f ? "Low" : "High",
+                      double(hz < 1000.0f ? hz : hz * 0.001f));
+    }
+    ui_.bar.set(1, "Filter", t);
+    ui_.bar.highlightOnly(filter_ ? 1 : 0);
     ui_.bar.fill(7, a.loopDropping());
     ui_.drawTitle(g, "Loop Mix");
 
-    g.text(kFaderX, 110, kFontText, th.text, "A  loop", 0);
-    g.text(kFaderX, 140, kFontText, th.dim, a.loopProjectName(), 0);
+    g.text(kFaderX, 48, kFontText, th.text, "A  loop", 0);
+    g.text(kFaderX, 74, kFontText, th.dim, a.loopProjectName(), 0);
     std::snprintf(t, sizeof(t), "%.1f BPM", double(a.loopTempo()));
-    g.text(kFaderX, 170, kFontText, th.dim, t, 0);
-    g.text(kFaderX + kFaderW, 110, kFontText, th.text, "B", IDisplay::kOptRightX);
-    g.text(kFaderX + kFaderW, 140, kFontText, th.dim, loading ? a.loopNextName() : a.project.name, IDisplay::kOptRightX);
+    g.text(kFaderX, 100, kFontText, th.dim, t, 0);
+    g.text(kFaderX + kFaderW, 48, kFontText, th.text, "B", IDisplay::kOptRightX);
+    g.text(kFaderX + kFaderW, 74, kFontText, th.dim, loading ? a.loopNextName() : a.project.name, IDisplay::kOptRightX);
     if (loading) std::snprintf(t, sizeof(t), "Loading %d %%", a.jobPercent());
     else std::snprintf(t, sizeof(t), "%.1f BPM", double(a.seq.effectiveTempo()));
-    g.text(kFaderX + kFaderW, 170, kFontText, th.dim, t, IDisplay::kOptRightX);
+    g.text(kFaderX + kFaderW, 100, kFontText, th.dim, t, IDisplay::kOptRightX);
 
     split(g, kFaderY, kFaderH, int(x * float(kFaderW)), th.good, th.dim);
+    // The filter from its centre: low-pass to the left, high-pass to the right.
+    const int mid = kFaderX + kFaderW / 2, to = mid + int(f * float(kFaderW / 2));
+    split(g, kFilterY, kFilterH, 0, th.dim, th.dim);
+    if (to != mid) g.fill(to < mid ? to : mid, kFilterY, to < mid ? mid - to : to - mid, kFilterH, th.good);
+    g.fill(mid - 1, kFilterY - 4, 2, kFilterH + 8, th.text);
+    const int y = filter_ ? kFilterY : kFaderY, h = filter_ ? kFilterH : kFaderH;
+    wg::focusFrame(g, th, kFaderX - 8, y - 8, kFaderX + kFaderW + 7, y + h + 7);
     const uint32_t len = a.looper.loopFrames();
     split(g, kLoopY, kLoopH, len ? int(float(a.looper.loopPosition()) / float(len) * float(kFaderW)) : 0, th.text, th.dim);
 
     const bool mixing = a.loopLoadState() == App::LoopLoad::Mixing;
     const char* s = mixing ? "A and B play. The loop ends at 100 %, or with Drop B"
-                           : "B waits: turn the encoder to bring it in, or Drop B";
+                           : "B waits: bring it in with the crossfader, or Drop B";
     if (loading) {
         split(g, kLoadY, kLoopH, a.jobPercent() * kFaderW / 100, th.good, th.dim);
         s = a.loopDropping() || x > 0.0f ? "B starts as soon as it is loaded" : "B loads. The loop plays on";
@@ -106,7 +130,7 @@ void LoopMixScreen::draw(Gfx& g) {
     else if (!mixing && !a.loopBlends()) s = "Tempos too far apart to mix: Drop B";
     else if (!mixing && a.looper.gliding()) s = "The loop moves to the tempo of B";
     else if (!mixing && x > 0.0f) s = "B starts when the loop starts again";
-    g.text(400, 350, kFontText, th.text, s, IDisplay::kOptCenter);
+    g.text(400, 352, kFontText, th.text, s, IDisplay::kOptCenter);
 }
 
 }  // namespace ot

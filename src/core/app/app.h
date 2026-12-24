@@ -572,6 +572,8 @@ public:
     // Crossfader 0 (loop) .. 1 (new project). Off the loop's end it starts the
     // new project under the loop; at the other end the loop stops at its end.
     void setLoopFader(float x);
+    // DJ filter on the loop: -1 low-pass .. 0 off .. 1 high-pass, in 1 % steps.
+    void setLoopFilter(float x);
     // False: the tempos are too far apart to play together, only to drop.
     bool loopBlends() const { return loopBlend_; }
     float loopTempo() const { return loopBpm_ * looper.rate(); }

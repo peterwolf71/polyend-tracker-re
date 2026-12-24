@@ -61,6 +61,7 @@ bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, vo
     loopBlend_ = true;   // until the new tempo is known
     if (holding) {
         looper.setFader(0.0f);   // turned for the project that failed
+        looper.setFilter(0.0f);
         openBehindLoop();
     } else {
         loopBpm_ = seq.effectiveTempo();
@@ -81,6 +82,10 @@ void App::cancelLoopLoad() {
 
 void App::setLoopFader(float x) {
     if (loopMixing() && loopBlend_) looper.setFader(x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x);
+}
+
+void App::setLoopFilter(float x) {
+    if (loopMixing()) looper.setFilter(x < -1.0f ? -1.0f : x > 1.0f ? 1.0f : float(std::lround(x * 100.0f)) * 0.01f);
 }
 
 const char* App::loopProjectName() const { return g_loopFrom; }

@@ -15,6 +15,10 @@ constexpr float kFaderSlew = 0.03f;       // per block: end to end in 0.1 s
 constexpr float kGuardRelease = 0.005f;   // per block: 3 dB in 0.2 s, slower than a bass cycle
 constexpr uint32_t kGuardAttack = 32;     // frames
 constexpr uint32_t kMinAlignBlocks = 4;   // fewer left: too short to stretch
+constexpr float kFilterLag = 0.08f;       // of the way per block: 35 ms, no steps from the encoder
+constexpr float kFilterSlew = 0.03f;      // per block at most
+constexpr float kFilterBlend = 0.06f;     // from dry to filtered around the centre
+constexpr float kFilterReso = 0.3f;       // Q 1: 1.2 dB at the cutoff
 
 uint64_t rateInc(float rate) { return uint64_t(rate * 4294967296.0f); }
 
@@ -29,6 +33,8 @@ float loopStepFrames(float bpm) {
     const float tickUs = 312500.0f / bpm / 12.0f;   // Sequencer::tickPeriodUs, no swing
     return float(seq::kTicksPerStep) * tickUs * 1.0e-6f * seq::kRealtimeRate;
 }
+
+float loopFilterHz(float x) { return x < 0.0f ? 18000.0f * std::exp2(7.5f * x) : 20.0f * std::exp2(8.64f * x); }
 
 uint32_t loopSteps(uint32_t patternSteps, float bpm, uint32_t maxFrames) {
     if (!(bpm > 0.0f)) return 0;
@@ -72,7 +78,7 @@ bool TransitionLooper::freeze(uint32_t frames) {
     if (len_ || frames < kLoopFadeFrames || frames > maxLoopFrames() || filled_ < frames + kLoopGuardFrames)
         return false;
     start_ = (write_ + cap_ - frames) % cap_;
-    faderTo_ = 0.0f;   // a turn may have come in as the last loop ended
+    faderTo_ = filterTo_ = 0.0f;   // a turn may have come in as the last loop ended
     len_ = frames;
     return true;
 }
@@ -88,6 +94,7 @@ void TransitionLooper::release() {
     faderTo_ = fader_ = 0.0f;
     gainLoop_ = guard_ = 1.0f;
     gainMix_ = 0.0f;
+    filterTo_ = filter_ = wet_ = 0.0f;
     recording_ = fade_ = mixing_ = onBlocks_ = align_ = false;
 }
 
@@ -138,8 +145,14 @@ bool TransitionLooper::loopBlock(float* l, float* r, uint32_t n) {
         return false;
     }
     stepRate();
-    if (!mixing_ && !fade_ && !onBlocks_) read(l, r, n);
-    else mix(l, r, n);
+    float bufL[audio::kBlock], bufR[audio::kBlock];
+    const bool alone = !mixing_ && !fade_;   // the loop takes the place of the mix
+    float* const a = alone ? l : bufL;
+    float* const b = alone ? r : bufR;
+    if (alone && !onBlocks_) read(a, b, n);
+    else play(a, b, n);
+    applyFilter(a, b, n);
+    if (!alone) mix(l, r, a, b, n);
     return true;
 }
 
@@ -175,24 +188,8 @@ void TransitionLooper::read(float* l, float* r, uint32_t n) {
     pos_ = uint64_t(p) << 32;
 }
 
-// The loop at its speed and gain, over the mix at its own.
-void TransitionLooper::mix(float* l, float* r, uint32_t n) {
-    const float inv = 1.0f / float(n);
-    float ga = gainLoop_, gb = gainMix_, gaTo = 1.0f, gbTo = 0.0f;
-    if (fade_) {
-        gaTo = 0.0f;
-        gbTo = 1.0f;
-        if (!mixing_) gb = 1.0f;   // the mix starts in this block
-    } else if (mixing_) {
-        const float d = faderTo_ - fader_;
-        fader_ += d > kFaderSlew ? kFaderSlew : d < -kFaderSlew ? -kFaderSlew : d;
-        gaTo = quarterSine(1.0f - fader_);
-        gbTo = quarterSine(fader_);
-    }
-    const float da = (gaTo - ga) * inv, db = (gbTo - gb) * inv;
-    gainLoop_ = gaTo;
-    gainMix_ = gbTo;
-
+// The same at any speed.
+void TransitionLooper::play(float* l, float* r, uint32_t n) {
     // Catmull-Rom through the four frames around the position: one more is read
     // per frame passed, straight from the ring outside the loop's faded end.
     const uint32_t len = len_, plain = len - kLoopFadeFrames, was = loopPosition();
@@ -220,20 +217,12 @@ void TransitionLooper::mix(float* l, float* r, uint32_t n) {
     OT_SDRAM_ACCESS(2u * n + 8u);
     uint32_t frac = uint32_t(pos_);
     const uint32_t incFrac = uint32_t(inc_), incInt = uint32_t(inc_ >> 32);
-    float peak = 0.0f;
     for (uint32_t i = 0; i < n; ++i) {
         const float f = float(frac) * (1.0f / 4294967296.0f), f2 = f * f, f3 = f2 * f;
         const float w0 = f2 - 0.5f * (f3 + f), w3 = 0.5f * (f3 - f2), w1 = 1.5f * f3 - 2.5f * f2 + 1.0f;
         const float w2 = 1.0f - w0 - w1 - w3;
-        const float a = l[i] * gb + (l0 * w0 + l1 * w1 + l2 * w2 + l3 * w3) * ga;
-        const float b = r[i] * gb + (r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3) * ga;
-        ga += da;
-        gb += db;
-        l[i] = a;
-        r[i] = b;
-        const float m = std::fabs(a), q = std::fabs(b);
-        if (m > peak) peak = m;
-        if (q > peak) peak = q;
+        l[i] = l0 * w0 + l1 * w1 + l2 * w2 + l3 * w3;
+        r[i] = r0 * w0 + r1 * w1 + r2 * w2 + r3 * w3;
         const uint32_t old = frac;
         frac += incFrac;
         for (uint32_t k = incInt + (frac < old ? 1u : 0u); k; --k) {
@@ -245,6 +234,75 @@ void TransitionLooper::mix(float* l, float* r, uint32_t n) {
     const uint32_t p = next >= 3u ? next - 3u : next + len - 3u;   // next is three frames ahead
     if (p < was) align_ = onBlocks_;                               // the loop started over
     pos_ = uint64_t(p) << 32 | frac;
+}
+
+template <int kType>
+void TransitionLooper::runFilter(float* l, float* r, uint32_t n, const audio::FiltCoef& t, float wetTo) {
+    audio::FiltRamp c(svf_[0].c, t, n);
+    float l1 = svf_[0].s1, l2 = svf_[0].s2, r1 = svf_[1].s1, r2 = svf_[1].s2, wet = wet_;
+    const float dw = (wetTo - wet) / float(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        c.step();
+        wet += dw;
+        l[i] += (audio::sampleFilterStep<kType>(l[i], l1, l2, c.a1, c.a2, c.a3, c.k) - l[i]) * wet;
+        r[i] += (audio::sampleFilterStep<kType>(r[i], r1, r2, c.a1, c.a2, c.a3, c.k) - r[i]) * wet;
+    }
+    svf_[0].s1 = audio::sampleFilterBound(l1);
+    svf_[0].s2 = audio::sampleFilterBound(l2);
+    svf_[1].s1 = audio::sampleFilterBound(r1);
+    svf_[1].s2 = audio::sampleFilterBound(r2);
+    svf_[0].c = t;
+    wet_ = wetTo;
+}
+
+void TransitionLooper::applyFilter(float* l, float* r, uint32_t n) {
+    const float was = filter_, d = filterTo_ - was;
+    if (was == 0.0f && d == 0.0f) return;
+    float step = d * kFilterLag;
+    step = step > kFilterSlew ? kFilterSlew : step < -kFilterSlew ? -kFilterSlew : step;
+    float x = std::fabs(d) < 0.002f ? was + d : was + step;
+    if (was * x < 0.0f) x = 0.0f;   // from one filter to the other through none
+    const bool low = was < 0.0f || x < 0.0f;
+    const float at = std::fabs(x) / kFilterBlend;
+    audio::FiltCoef t = svf_[0].c;
+    if (x != was) t = audio::sampleFilterCoef(x == 0.0f ? (low ? 18000.0f : 20.0f) : loopFilterHz(x), kFilterReso);
+    if (was == 0.0f) {
+        svf_[0].reset();
+        svf_[1].reset();
+        svf_[0].c = t;
+    }
+    if (low) runFilter<0>(l, r, n, t, at < 1.0f ? at : 1.0f);
+    else runFilter<1>(l, r, n, t, at < 1.0f ? at : 1.0f);
+    filter_ = x;
+}
+
+// The loop (a, b) at its gain, over the mix at its own.
+void TransitionLooper::mix(float* l, float* r, const float* a, const float* b, uint32_t n) {
+    const float inv = 1.0f / float(n);
+    float ga = gainLoop_, gb = gainMix_, gaTo = 1.0f, gbTo = 0.0f;
+    if (fade_) {
+        gaTo = 0.0f;
+        gbTo = 1.0f;
+        if (!mixing_) gb = 1.0f;   // the mix starts in this block
+    } else {
+        const float d = faderTo_ - fader_;
+        fader_ += d > kFaderSlew ? kFaderSlew : d < -kFaderSlew ? -kFaderSlew : d;
+        gaTo = quarterSine(1.0f - fader_);
+        gbTo = quarterSine(fader_);
+    }
+    const float da = (gaTo - ga) * inv, db = (gbTo - gb) * inv;
+    gainLoop_ = gaTo;
+    gainMix_ = gbTo;
+    float peak = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) {
+        l[i] = l[i] * gb + a[i] * ga;
+        r[i] = r[i] * gb + b[i] * ga;
+        ga += da;
+        gb += db;
+        const float m = std::fabs(l[i]), q = std::fabs(r[i]);
+        if (m > peak) peak = m;
+        if (q > peak) peak = q;
+    }
 
     // Two full mixes add up to more than full scale around the middle.
     if (mixing_ && (peak * guard_ > 1.0f || guard_ < 1.0f)) {

@@ -208,6 +208,95 @@ TEST(the_mix_starts_at_the_level_of_the_crossfader) {
     CHECK(std::fabs(v[0] - 0.3536f) < 0.002f);
 }
 
+namespace {
+// Level of a 0.3 sine of `cycles` per 44000 frames after the filter at x, against the
+// dry one, alone and in the mix.
+float filterGain(float cycles, float x, bool mixing) {
+    std::vector<int16_t> buf(65536 * 2);
+    TransitionLooper t;
+    t.setBuffer(buf.data(), 65536);
+    sineLoop(t, 44000, cycles, 0.3f);
+    if (mixing) {
+        t.setFader(0.0f);
+        t.startMix();
+    }
+    t.setFilter(x);
+    play(t, 300);
+    float peak = 0.0f;
+    for (float f : play(t, 200)) peak = std::max(peak, std::fabs(f));
+    return peak / 0.3f;
+}
+float maxStep(const std::vector<float>& v) {
+    float d = 0.0f;
+    for (size_t i = 2; i < v.size(); ++i) d = std::max(d, std::fabs(v[i] - 2.0f * v[i - 1] + v[i - 2]));
+    return d;
+}
+}  // namespace
+
+TEST(the_filter_is_a_low_pass_left_and_a_high_pass_right) {
+    for (bool mixing : {false, true}) {
+        CHECK(filterGain(100.0f, 0.0f, mixing) > 0.99f);
+        CHECK(filterGain(100.0f, -0.5f, mixing) > 0.95f);    // cutoff 1.3 kHz
+        CHECK(filterGain(8000.0f, -0.5f, mixing) < 0.05f);
+        CHECK(filterGain(100.0f, 0.7f, mixing) < 0.03f);     // cutoff 1.3 kHz
+        CHECK(filterGain(8000.0f, 0.7f, mixing) > 0.9f);
+        CHECK(filterGain(1000.0f, -1.0f, mixing) < 0.02f);
+    }
+}
+
+TEST(the_filter_leaves_the_loop_alone_at_its_centre) {
+    std::vector<int16_t> bufA(65536 * 2), bufB(65536 * 2);
+    TransitionLooper a, b;
+    for (auto* p : {&a, &b}) p->setBuffer(p == &a ? bufA.data() : bufB.data(), 65536);
+    sineLoop(a, 44000, 100.0f, 0.95f);
+    sineLoop(b, 44000, 100.0f, 0.95f);
+    b.setFilter(-0.4f);
+    play(a, 200);
+    play(b, 200);
+    b.setFilter(0.0f);
+    play(a, 200);
+    play(b, 200);
+    CHECK(play(a, 50) == play(b, 50));   // to the bit
+}
+
+// Sweeps in encoder steps from end to end, back, and through the centre in one turn.
+TEST(a_filter_sweep_does_not_click) {
+    std::vector<int16_t> buf(65536 * 2);
+    TransitionLooper t;
+    t.setBuffer(buf.data(), 65536);
+    sineLoop(t, 44000, 300.0f, 0.5f);
+    const float still = maxStep(play(t, 100));
+    std::vector<float> v;
+    const auto add = [&](int blocks) {
+        const std::vector<float> w = play(t, blocks);
+        v.insert(v.end(), w.begin(), w.end());
+    };
+    for (int k = 0; k <= 25; ++k) t.setFilter(-0.04f * float(k)), add(6);
+    add(100);
+    t.setFilter(1.0f);
+    add(150);
+    t.setFilter(0.0f);
+    add(150);
+    CHECK(maxStep(v) < 1.6f * still);
+}
+
+TEST(a_new_loop_starts_without_the_filter) {
+    std::vector<int16_t> buf(65536 * 2);
+    TransitionLooper t;
+    t.setBuffer(buf.data(), 65536);
+    sineLoop(t, 44000, 100.0f, 0.3f);
+    t.setFilter(1.0f);
+    play(t, 200);
+    t.fadeOut();
+    play(t, 1);
+    t.setFilter(1.0f);   // a turn as the loop ends
+    sineLoop(t, 44000, 100.0f, 0.3f);
+    CHECK(t.filter() == 0.0f);
+    float peak = 0.0f;
+    for (float f : play(t, 100)) peak = std::max(peak, std::fabs(f));
+    CHECK(peak > 0.29f);
+}
+
 TEST(same_buffer_keeps_the_frozen_loop) {
     std::vector<int16_t> buf(kCap * 2);
     TransitionLooper t;
