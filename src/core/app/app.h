@@ -582,6 +582,11 @@ public:
     void setLoopReverse(bool on);
     // What is heard of the loop slows down to a stop while on, the same way.
     void setLoopTape(bool on);
+    // Keep BPM, until switched off again: the loop keeps its tempo and the new project
+    // starts at it, its Tempo FX in proportion; once the loop has ended it glides to its
+    // own. Else the loop goes to the new project's. Settled when that one starts.
+    void setLoopKeepsTempo(bool on);
+    bool loopKeepsTempo() const { return loopKeep_; }
     // False: the tempos are too far apart to play together, only to drop.
     bool loopBlends() const { return loopBlend_; }
     float loopTempo() const { return loopBpm_ * looper.rate(); }
@@ -837,6 +842,8 @@ private:
     bool loopSong_ = false;   // the loop comes from Song mode
     bool loopMix_ = false;    // asked for as Loop Mix
     bool loopBlend_ = false;
+    volatile bool loopKeep_ = false;   // Keep BPM
+    uint32_t tempoGlide_ = 0;          // blocks left until the new project is at its own tempo
     volatile bool loopDrop_ = false;
     uint32_t loopPulses_ = 0, loopPulse_ = 0;   // MIDI clocks in the loop; the last one passed
     JobDoneFn loopDone_ = nullptr;
@@ -848,6 +855,8 @@ private:
     void loopLoadBlock(bool playing, uint32_t endedSteps);
     void startBehindLoop();
     void followTempo();
+    void releaseTempo();
+    uint32_t glideBlocks() const;
     uint32_t loopPiece(uint32_t twelfths) const;
     uint32_t loopStep() const;
     bool loopAlone() const {

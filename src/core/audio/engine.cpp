@@ -520,7 +520,7 @@ void AudioEngine::updateParams() {
     float ms = float(m.delayTimeMs);
     if (m.delaySync) ms = delaySyncMs(tempo_, m.delaySyncIndex);
     const uint32_t t = delayTimeSamples(ms);
-    if (t != cDelayT_) {
+    if (t != cDelayT_ && !(m.delaySync && delayHeld_)) {
         delay_.setTimeSamples(t);
         cDelayT_ = t;
     }

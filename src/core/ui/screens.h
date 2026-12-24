@@ -967,7 +967,7 @@ private:
 // [I] Loop Mix (app/loop_load.cpp, screen_loop_mix.cpp): the crossfader between
 // the loop of the old project and the new one, and a filter on the loop. F1 / F2
 // choose what the encoder turns (F2 again: filter off); held, F3 plays the loop
-// backwards and F4 slows it to a stop; F7 Stop Loop, F8 Drop B. Pads:
+// backwards and F4 slows it to a stop; F5 Keep BPM; F7 Stop Loop, F8 Drop B. Pads:
 // blocks of 2 x 2, held, repeat a piece of the loop: 1/2 to 1/64 from left to
 // right, the same as triplets below. Shown from the moment the loop takes over: while the new
 // project loads it replaces the progress popup and is the only screen

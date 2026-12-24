@@ -106,6 +106,8 @@ void LoopMixScreen::onButton(uint8_t id, uint8_t st) {
     } else if (st == kPress && (id == btn::F1 || id == btn::F2)) {
         if (filter_ && id == btn::F2) app_.setLoopFilter(0.0f);
         filter_ = id == btn::F2;
+    } else if (st == kPress && id == btn::F5) {
+        app_.setLoopKeepsTempo(!app_.loopKeepsTempo());
     } else if (id == btn::F3 || id == btn::F4) {   // released: update()
         if (st == kPress) hold(reverse_ || id == btn::F3, tape_ || id == btn::F4);
     } else {
@@ -200,6 +202,8 @@ void LoopMixScreen::draw(Gfx& g) {
                       double(hz < 1000.0f ? hz : hz * 0.001f));
     }
     ui_.bar.set(1, "Filter", t);
+    const bool mixing = a.loopLoadState() == App::LoopLoad::Mixing;
+    ui_.bar.set(4, "Keep BPM", a.loopKeepsTempo() ? "On" : "Off", !mixing);
     ui_.bar.highlightOnly(filter_ ? 1 : 0);
     ui_.bar.fill(2, reverse_);
     ui_.bar.fill(3, tape_);
@@ -226,15 +230,15 @@ void LoopMixScreen::draw(Gfx& g) {
     wg::focusFrame(g, th, kFaderX - 8, y - 8, kFaderX + kFaderW + 7, y + h + 7);
     drawWave(g);
 
-    const bool mixing = a.loopLoadState() == App::LoopLoad::Mixing;
     const char* s = mixing ? "A and B play. The loop ends at 100 %, or with Drop B"
                            : "B waits: bring it in with the crossfader, or Drop B";
     if (loading) {
         split(g, kLoadY, kLoadH, a.jobPercent() * kFaderW / 100, th.good, th.dim);
         s = a.loopDropping() || x > 0.0f ? "B starts as soon as it is loaded" : "B loads. The loop plays on";
     } else if (a.loopDropping()) s = "B takes over when the loop starts again";
-    else if (!mixing && !a.loopBlends()) s = "Tempos too far apart to mix: Drop B";
-    else if (!mixing && a.looper.gliding()) s = "The loop moves to the tempo of B";
+    else if (!mixing && !a.loopBlends()) s = "Tempos too far apart to mix: Drop B, or Keep BPM";
+    else if (!mixing && a.looper.gliding() && a.looper.rate() != 1.0f)
+        s = a.loopKeepsTempo() ? "The loop moves back to its tempo" : "The loop moves to the tempo of B";
     else if (!mixing && x > 0.0f) s = "B starts when the loop starts again";
     g.text(400, 344, kFontText, th.text, s, IDisplay::kOptCenter);
     if (pad_ >= 0) {

@@ -19,6 +19,9 @@
 //   Mixing    both play, balanced by the crossfader. The loop ends where it
 //             wraps, after dropLoop() or with the crossfader at the other end
 //
+// With Keep BPM the loop stays at its tempo in both, and the new project plays at
+// that one (Sequencer::setTempoScale) until the loop has ended.
+//
 // Audio context: loopLoadDrop() and loopLoadBlock() from App::preBlock. Both
 // sides write the state: the audio side to freeze, to drop and to cancel,
 // the main loop to arm, to open and to cancel.
@@ -38,7 +41,7 @@ OT_SDRAM_BSS char g_loopFolder[mt::kFolderMax + 1];
 OT_SDRAM_BSS char g_loopName[mt::kNameMax + 1];
 OT_SDRAM_BSS char g_loopFrom[mt::kNameMax + 1];   // the project the loop comes from
 constexpr float kMaxBlend = 1.12f;   // tempo ratio: about two semitones
-constexpr float kGlideSteps = 16.0f;
+constexpr float kGlideSteps = 16.0f;   // from one tempo to the other
 constexpr uint32_t kTapeSteps = 8;   // until the tape has stopped
 }  // namespace
 
@@ -168,14 +171,40 @@ void App::serviceLoopLoad() {
     }
 }
 
-// Ready: the loop glides to the new project's tempo, also when it is edited.
+void App::setLoopKeepsTempo(bool on) {
+    if (loopState_ != LoopLoad::Mixing) loopKeep_ = on;
+}
+
+// Ready: the loop glides to the new project's tempo, also when it is edited, or
+// with Keep BPM back to its own.
 void App::followTempo() {
-    const float rate = seq.effectiveTempo() / loopBpm_;
+    const bool keep = loopKeep_ && seq.settings().clockIn == 0;   // an external clock may be at 0
+    const float own = seq.unscaledTempo();
+    seq.setTempoScale(keep ? loopBpm_ / own : 1.0f);
+    const float rate = keep ? 1.0f : own / loopBpm_;
     if (rate == loopRate_) return;
     loopRate_ = rate;
     loopBlend_ = rate < kMaxBlend && rate * kMaxBlend > 1.0f;
     if (!loopBlend_) looper.setFader(0.0f);   // turned while it loaded: only a drop is left
-    looper.glideTo(loopBlend_ ? rate : 1.0f, uint32_t(kGlideSteps * loopStepFrames(loopBpm_)) / audio::kBlock);
+    const bool there = keep && looper.rate() == 1.0f;
+    looper.glideTo(loopBlend_ ? rate : 1.0f, there ? 1u : glideBlocks());
+}
+
+uint32_t App::glideBlocks() const { return uint32_t(kGlideSteps * loopStepFrames(loopBpm_)) / audio::kBlock; }
+
+// After Keep BPM, every block: once the loop has ended the new project glides to
+// its own tempo. Stopped, it is there at once.
+void App::releaseTempo() {
+    const float scale = seq.tempoScale();
+    if (scale == 1.0f || loopState_ == LoopLoad::Ready || loopState_ == LoopLoad::Mixing) {
+        tempoGlide_ = 0;
+        return;
+    }
+    if (!tempoGlide_) tempoGlide_ = glideBlocks();
+    const bool last = tempoGlide_ <= 1u || !seq.isPlaying();
+    seq.setTempoScale(last ? 1.0f : scale + (1.0f - scale) / float(tempoGlide_));
+    tempoGlide_ = last ? 0 : tempoGlide_ - 1u;
+    engine.holdDelayTime();
 }
 
 void App::startBehindLoop() {
@@ -188,6 +217,7 @@ void App::startBehindLoop() {
 }
 
 void App::loopLoadDrop() {
+    releaseTempo();
     const LoopLoad state = loopState_;
     if (state == LoopLoad::Off) return;
     if (sampleBankLent) {   // Games borrowed the memory the loop is in

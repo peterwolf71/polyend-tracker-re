@@ -191,6 +191,11 @@ public:
         return countInTicks_ < total ? total - countInTicks_ : 0;
     }
     float effectiveTempo() const;
+    // [I] Loop Mix (app/loop_load.cpp): the project's tempo and its Tempo FX, times
+    // this. Not kept in the project; no effect on an external clock or a render.
+    void setTempoScale(float x) { tempoScale_ = x; }
+    float tempoScale() const { return tempoScale_; }
+    float unscaledTempo() const;
     float tickPeriodUs() const;
     float externalTempo() const { return extBpm_; }
     bool externalClockLost() const { return extBpm_ == 0.0f; }  // "NO CLK"
@@ -436,6 +441,7 @@ private:
     bool tempoOverride_ = false;
     bool stopAtStepEnd_ = false;
     float overrideBpm_ = 120.0f;
+    float tempoScale_ = 1.0f;   // [I]
     bool swingOn_ = false;
     bool swingPhase_ = false;
     float swing_ = 50.0f;

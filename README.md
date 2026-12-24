@@ -227,7 +227,11 @@ new project opens behind the loop and waits, on a screen with a crossfader. The
 screen shows as soon as the loop plays, with the progress of the load; its controls
 work from then on (the other screens come back once the project is there):
 
-- The loop moves to the new project's tempo, its pitch with it.
+- The loop moves to the new project's tempo, its pitch with it. With Keep BPM (F5, until
+  the new project starts) the loop stays as it is: the new project plays at the loop's
+  tempo, its Tempo FX in proportion, and glides to its own over 16 steps once the loop
+  has ended (a synced delay follows at the end of that). The project file keeps its
+  tempo. The choice lasts until power off.
 - Turn the encoder (Shift: fine) away from A: the new project starts from the top
   under the loop, where the loop next starts over. The loop follows its tempo.
 - The filter on the loop: F2, then the encoder. Left of the centre a low-pass, right
@@ -249,7 +253,7 @@ work from then on (the other screens come back once the project is there):
   another one while the loop plays.
 - The screen draws the loop's level (its kicks stand out), what has played of it and the
   piece a pad repeats.
-- Tempos more than 12 % apart don't mix: only Drop B is left.
+- Tempos more than 12 % apart don't mix without Keep BPM: only Drop B is left.
 
 Limits: internal clock only; delay and reverb tails of the old project are not
 kept; the master EQ is the old project's until the new one starts, then the new

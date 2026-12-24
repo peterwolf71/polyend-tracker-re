@@ -370,7 +370,14 @@ public:
     }
     void voiceApplyFx(uint8_t track, uint8_t slot, uint8_t type, uint8_t value) override;
     void resetAllVoiceFx() override;
-    void engineBlockUpdate(float smoothedTempoBpm) override { tempo_ = smoothedTempoBpm > 0.0f ? smoothedTempoBpm : tempo_; }
+    void engineBlockUpdate(float smoothedTempoBpm) override {
+        if (smoothedTempoBpm == tempo_) delayHeld_ = false;
+        tempo_ = smoothedTempoBpm > 0.0f ? smoothedTempoBpm : tempo_;
+    }
+    // [I] A synced delay keeps its time until the tempo holds still: each change of
+    // it is a jump in the echoes, and a glide would make hundreds.
+    void holdDelayTime() { delayHeld_ = true; }
+    uint32_t delayTime() const { return cDelayT_; }   // samples
     void metronomeClick(bool accent, uint8_t velocity) override;
     void midiSend(uint8_t portMask, const uint8_t* bytes, uint8_t len) override;
     void synthNoteOn(uint8_t track, const SynthNoteOn& n) override;
@@ -414,6 +421,7 @@ private:
 
     // cached parameter state
     uint32_t cDelayT_ = 0;
+    bool delayHeld_ = false;   // [I]
     uint16_t cDelayHz_ = 0;
     float cLimA_ = -1.0f, cLimR_ = -1.0f;
     uint8_t cLimMode_ = 0xFF;

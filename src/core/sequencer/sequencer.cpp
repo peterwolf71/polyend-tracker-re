@@ -212,6 +212,11 @@ static float projectTempo(const Project* p) {
 }
 
 float Sequencer::effectiveTempo() const {
+    const bool scaled = settings_.clockIn == 0 && !rendering_;   // [I]
+    return scaled ? unscaledTempo() * tempoScale_ : unscaledTempo();
+}
+
+float Sequencer::unscaledTempo() const {
     if (tempoOverride_) return overrideBpm_;
     if (settings_.clockIn != 0 && !rendering_ && !selection_) return extBpm_;
     return projectTempo(project_);

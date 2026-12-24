@@ -415,6 +415,219 @@ TEST(the_loop_follows_a_tempo_edited_while_b_waits) {
     CHECK(std::fabs(a.loopTempo() - 100.0f) < 0.01f);
 }
 
+// The loop as it was, the new project at its tempo and in step with it; then, once the loop
+// has ended, a glide to its own over 16 steps. MIDI clocks all along, without a jump.
+TEST(keep_bpm_holds_b_at_the_tempo_of_a_until_the_loop_ends) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    mixTo(h, 124.0f, 132.0f);
+    h.audio.pump(2);
+    CHECK(!a.looper.gliding());   // nothing to wait for
+    CHECK(std::fabs(a.loopTempo() - 124.0f) < 0.001f);
+    CHECK(std::fabs(a.seq.effectiveTempo() - 124.0f) < 0.001f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    for (int pass = 0; pass < 3; ++pass) {
+        h.audio.pump(1);
+        CHECK(std::fabs(a.looper.rate() - 1.0f) < 1.0e-5f);
+        CHECK(runUntil(h, 4000, [&] { return a.looper.atStart(); }));
+        CHECK_EQ(a.seq.step(0), 0);
+    }
+    CHECK(a.loopKeepsTempo());
+    a.setLoopKeepsTempo(false);   // settled by now
+    CHECK(a.loopKeepsTempo());
+    a.setLoopFader(1.0f);
+    CHECK(runUntil(h, 4000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+    CHECK(std::fabs(a.seq.effectiveTempo() - 124.0f) < 0.1f);
+    float was = a.seq.effectiveTempo(), most = 0.0f;
+    int blocks = 0, since = 0, shortest = 1000, longest = 0, clocks = 0;
+    size_t seen = h.midi.sent.size();
+    for (; blocks < 4000 && a.seq.effectiveTempo() != 132.0f; ++blocks) {
+        h.audio.pump(1);
+        most = std::max(most, std::fabs(a.seq.effectiveTempo() - was));
+        CHECK(a.seq.effectiveTempo() >= was);
+        was = a.seq.effectiveTempo();
+        ++since;
+        if (h.midi.sent.size() == seen) continue;
+        CHECK_EQ(h.midi.sent.size() - seen, size_t(1));
+        seen = h.midi.sent.size();
+        if (clocks++) {
+            shortest = std::min(shortest, since);
+            longest = std::max(longest, since);
+        }
+        since = 0;
+    }
+    CHECK(std::fabs(float(blocks) * 128.0f - 16.0f * loopStepFrames(124.0f)) < 3.0f * 128.0f);
+    CHECK(most < 0.02f);
+    CHECK(shortest >= 6 && longest <= 8);
+    CHECK_EQ(a.project.tempo(), 132.0f);
+    CHECK(a.seq.isPlaying());
+}
+
+TEST(keep_bpm_drop_b_starts_at_the_tempo_of_a_too) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    mixTo(h, 124.0f, 132.0f);
+    a.dropLoop();
+    CHECK(runUntil(h, 4000, [&] { return a.seq.isPlaying(); }));
+    CHECK(std::fabs(a.seq.effectiveTempo() - 124.0f) < 0.1f);
+    h.audio.pump(100);
+    CHECK(a.seq.effectiveTempo() > 125.0f && a.seq.effectiveTempo() < 131.0f);
+    h.audio.pump(900);
+    CHECK_EQ(a.seq.effectiveTempo(), 132.0f);
+}
+
+// 150 BPM set by a step of a project at 132, held at 124: 140.9. The loop goes along.
+TEST(keep_bpm_follows_a_tempo_fx_in_proportion) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    mixTo(h, 124.0f, 132.0f);
+    a.pattern().tracks[0].steps[4].fx[0].type = 15;
+    a.pattern().tracks[0].steps[4].fx[0].value = 75;
+    a.patternEdited();
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    CHECK(runUntil(h, 4000, [&] { return a.seq.tempoOverrideActive(); }));
+    h.audio.pump(2);
+    CHECK(std::fabs(a.seq.effectiveTempo() - 150.0f * 124.0f / 132.0f) < 0.01f);
+    CHECK(std::fabs(a.loopTempo() - 150.0f * 124.0f / 132.0f) < 0.01f);
+    a.cancelLoopLoad();
+    h.audio.pump(1000);
+    CHECK(runUntil(h, 4000, [&] { return a.seq.tempoOverrideActive(); }));
+    CHECK_EQ(a.seq.effectiveTempo(), 150.0f);
+}
+
+TEST(stop_puts_b_back_at_its_own_tempo) {
+    for (bool mixing : {true, false}) {   // stopped under the loop, and in the glide after it
+        Harness h;
+        App& a = *h.app;
+        a.setLoopKeepsTempo(true);
+        mixTo(h, 124.0f, 132.0f);
+        a.setLoopFader(0.5f);
+        CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+        if (!mixing) a.cancelLoopLoad();
+        h.audio.pump(50);
+        CHECK(a.seq.effectiveTempo() < 131.0f);
+        a.togglePlay(false);
+        h.audio.pump(3);
+        CHECK(!a.seq.isPlaying());
+        CHECK_EQ(a.seq.effectiveTempo(), 132.0f);
+    }
+}
+
+// Each change of a delay's time is a jump in its echoes: one for the glide, not one a block.
+TEST(a_synced_delay_moves_once_after_the_glide) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    a.project.setU8(0x11E, 0x40 | 6);
+    mixTo(h, 124.0f, 132.0f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    h.audio.pump(20);
+    const uint32_t before = a.engine.delayTime();
+    CHECK_EQ(before, audio::delayTimeSamples(audio::delaySyncMs(a.seq.effectiveTempo(), 6)));   // in time with the mix
+    a.cancelLoopLoad();
+    int moves = 0;
+    uint32_t was = before;
+    for (int i = 0; i < 1000; ++i) {
+        h.audio.pump(1);
+        moves += a.engine.delayTime() != was;
+        was = a.engine.delayTime();
+    }
+    CHECK_EQ(moves, 1);
+    CHECK_EQ(was, audio::delayTimeSamples(audio::delaySyncMs(132.0f, 6)));
+    CHECK(was != before);
+    a.project.setTempo(140.0f);   // a tempo set by hand moves it at once, as ever
+    h.audio.pump(2);
+    CHECK(a.engine.delayTime() != was);
+}
+
+// Clock in changed while B waits, with nothing on the cable: a tempo of 0 to scale from.
+TEST(keep_bpm_leaves_an_external_clock_alone) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    mixTo(h, 124.0f, 132.0f);
+    a.cfg.clockIn = 1;
+    a.applySequencerSettings();
+    h.audio.pump(800);
+    CHECK_EQ(a.seq.effectiveTempo(), 0.0f);
+    CHECK_EQ(a.seq.tempoScale(), 1.0f);
+    a.setLoopFader(0.5f);
+    h.audio.pump(int(2 * a.looper.loopFrames() / 128));
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);
+    if (a.seq.tempoScale() != 1.0f) return;   // back on the internal clock it would not end
+    a.cfg.clockIn = 0;
+    a.applySequencerSettings();
+    h.audio.pump(10);
+    CHECK(std::fabs(a.seq.effectiveTempo() - 124.0f) < 0.001f);
+    // A clock that comes in during the mix is followed as it is; a render has the project's tempo.
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    a.seq.setRendering(true);
+    CHECK_EQ(a.seq.effectiveTempo(), 132.0f);
+    a.seq.setRendering(false);
+    CHECK(a.seq.effectiveTempo() < 125.0f);
+    a.cfg.clockIn = 1;
+    a.applySequencerSettings();
+    CHECK_EQ(a.seq.effectiveTempo(), a.seq.externalTempo());
+}
+
+// While B waits, either way, with the loop going along. Any two tempos mix with it on.
+TEST(keep_bpm_can_change_while_b_waits) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 100.0f, 140.0f);
+    CHECK(!a.loopBlends());
+    a.setLoopKeepsTempo(true);
+    h.audio.pump(2);
+    CHECK(a.loopBlends());
+    CHECK(std::fabs(a.seq.effectiveTempo() - 100.0f) < 0.001f);
+    a.setLoopFader(0.3f);
+    a.setLoopKeepsTempo(false);
+    h.audio.pump(1);
+    CHECK(!a.loopBlends());
+    CHECK(a.looper.fader() == 0.0f);
+    CHECK_EQ(a.seq.effectiveTempo(), 140.0f);
+    a.project.setTempo(108.0f);
+    h.audio.pump(1);
+    CHECK(runUntil(h, 4000, [&] { return !a.looper.gliding(); }));
+    CHECK(std::fabs(a.loopTempo() - 108.0f) < 0.01f);
+    a.setLoopKeepsTempo(true);
+    h.audio.pump(1);
+    CHECK(a.looper.gliding());   // back, not at once
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    CHECK(std::fabs(a.loopTempo() - 100.0f) < 0.001f);
+}
+
+// Asked for in the glide after the last one: a loop has one tempo, so it waits for a whole
+// pattern at B's own.
+TEST(the_next_loop_waits_for_the_end_of_the_glide) {
+    Harness h;
+    App& a = *h.app;
+    a.setLoopKeepsTempo(true);
+    mixTo(h, 124.0f, 132.0f);
+    const uint32_t steps = uint32_t(a.pattern().tracks[0].lastStep) + 1u;
+    a.dropLoop();
+    CHECK(runUntil(h, 4000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+    h.audio.pump(50);
+    CHECK_EQ(a.looper.recorded(), 0u);
+    CHECK(a.startLoopLoad("Projects", "Current", nullptr, nullptr, true));
+    for (int i = 0; i < 12000 && !a.looper.frozen(); ++i) h.audio.pump(1);
+    CHECK(a.looper.frozen());
+    CHECK_EQ(a.seq.effectiveTempo(), 132.0f);
+    CHECK_EQ(a.looper.loopFrames(), uint32_t(std::lround(float(steps) * loopStepFrames(132.0f))));
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    h.audio.pump(2);
+    CHECK(std::fabs(a.seq.effectiveTempo() - 132.0f) < 0.001f);   // Current is at 124
+    CHECK_EQ(a.project.tempo(), 124.0f);
+}
+
 // The main loop may take a while to stop the old project behind the loop.
 TEST(no_midi_clock_is_sent_twice_when_the_loop_takes_over) {
     for (int late = 0; late < 16; ++late) {
@@ -811,6 +1024,35 @@ TEST(held_together_one_is_let_go_and_the_loop_still_ends) {
         CHECK(a.seq.isPlaying());
         CHECK_STR(a.project.name, "Target");
     }
+}
+
+TEST(f5_keeps_the_tempo_from_the_load_on) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    h.run(0);
+    a.ui.render();
+    CHECK_STR(a.ui.bar.label[4].top, "Keep BPM");
+    CHECK_STR(a.ui.bar.label[4].bottom, "Off");
+    h.tap(btn::F5);
+    CHECK(a.jobBusy());
+    CHECK(a.loopKeepsTempo());
+    a.ui.render();
+    CHECK_STR(a.ui.bar.label[4].bottom, "On");
+    CHECK(a.ui.bar.label[4].enabled);
+    h.tap(btn::F5);
+    CHECK(!a.loopKeepsTempo());
+    h.tap(btn::F5);
+    h.enc(5);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    h.tap(btn::F5);
+    CHECK(a.loopKeepsTempo());   // settled
+    a.ui.render();
+    CHECK(!a.ui.bar.label[4].enabled);
+    h.tap(btn::F7);
+    h.audio.pump(2);
+    CHECK(a.loopLoadState() == App::LoopLoad::Off);
+    CHECK(a.loopKeepsTempo());   // for the next one too
 }
 
 TEST(held_effects_end_with_the_screen_and_with_a_failed_load) {

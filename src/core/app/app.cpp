@@ -214,8 +214,9 @@ void App::preBlock(float seconds) {
         // The length is the ended pattern's: a Song may be on another by now.
         const int32_t ended = playing && resampleWasPlaying_ && st < resampleLastStep_ ? resampleLastStep_ + 1 : 0;
         // [I] Loop Load records only while playing, and not while Games has
-        // borrowed the sample memory the ring lives in.
-        looper.setRecording(playing && !sampleBankLent);
+        // borrowed the sample memory the ring lives in. Nor while the tempo
+        // glides after Keep BPM: a loop needs one tempo.
+        looper.setRecording(playing && !sampleBankLent && seq.tempoScale() == 1.0f);
         loopLoadBlock(playing, uint32_t(ended));
         resampleWasPlaying_ = playing;
         resampleLastStep_ = st;
