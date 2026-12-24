@@ -1245,10 +1245,13 @@ int main(int argc, char** argv) {
         timeBlocks(r, 100, lineNoise);   // the sweep
         const double filt = timeBlocks(r, 2000, lineNoise);
         report("loopfilt", filt);
+        looper.setStutter(700u << 8);
+        const double stut = timeBlocks(r, 2000, lineNoise);
+        report("loopstut", stut);
         std::printf("  (Loop Load: recording %+.0f %s %+.0f SDRAM acc, playing %+.0f %s %+.0f SDRAM acc, "
-                    "mixing %+.0f %s %+.0f SDRAM acc, with the filter %+.0f %s per block)\n",
+                    "mixing %+.0f %s %+.0f SDRAM acc, with the filter %+.0f %s, and a stutter %+.0f %s per block)\n",
                     rec - off, kUnit, recAcc - offAcc, play - off, kUnit, playAcc - offAcc, mix - off, kUnit,
-                    mixAcc - offAcc, filt - off, kUnit);
+                    mixAcc - offAcc, filt - off, kUnit, stut - off, kUnit);
         r.eng->setLoopDeck(nullptr);
     }
     {   // stereo8: the play8 set with stereo instruments (right = other tone)

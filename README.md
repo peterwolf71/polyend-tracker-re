@@ -232,6 +232,9 @@ work from then on (the other screens come back once the project is there):
   under the loop, where the loop next starts over. The loop follows its tempo.
 - The filter on the loop: F2, then the encoder. Left of the centre a low-pass, right
   of it a high-pass; F2 again turns it off, F1 goes back to the crossfader.
+- Hold a pad to repeat a piece of the loop, on the beat: 1/2, 1/4, 1/8, 1/16, 1/32, 1/64
+  from left to right (blocks of 2 x 2 pads), the same as triplets in the two lower rows.
+  Released, the loop goes on where it would be without the repeat.
 - With the crossfader at B (100 %), the loop ends when it next starts over.
 - Drop B (F8, or Play while B waits): the loop ends when it next starts over and B
   plays at full level from there.
@@ -239,6 +242,8 @@ work from then on (the other screens come back once the project is there):
   nothing.
 - Stop Loop (F7) ends the loop at once. File comes back to this screen from
   another one while the loop plays.
+- The screen draws the loop's level (its kicks stand out), what has played of it and the
+  piece a pad repeats.
 - Tempos more than 12 % apart don't mix: only Drop B is left.
 
 Limits: internal clock only; delay and reverb tails of the old project are not

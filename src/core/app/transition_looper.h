@@ -5,8 +5,10 @@
 // leaves it alone.
 //
 // Audio context: loopBlock() (the engine's loop deck, after the mix) and all
-// of the rest except setBuffer() (main loop, only while the deck is detached)
-// and glideTo(), setFader(), setFilter() and fadeOut(), which leave a request.
+// of the rest that changes something, except setBuffer() (main loop, only while
+// the deck is detached)
+// and glideTo(), setFader(), setFilter(), setStutter() and fadeOut(), which
+// leave a request.
 #pragma once
 
 #include <cstddef>
@@ -22,6 +24,8 @@ constexpr uint32_t kLoopBufferFrames = 393216;
 constexpr size_t kLoopBufferSamples = size_t(kLoopBufferFrames) * 2u;
 constexpr uint32_t kLoopFadeFrames = 128;    // crossfade at the loop point
 constexpr uint32_t kLoopGuardFrames = 256;   // kept before the loop for it
+constexpr uint32_t kStutterFade = 64;        // crossfade at each jump of a stutter
+constexpr uint32_t kStutterMin = 512u << 8;  // shortest piece (1/256 frame): one jump a block
 
 // Audio frames in one pattern step. The sequencer advances 128 / 44122.65 s
 // per 128-frame block, so its seconds are counted at that rate. Swing
@@ -86,11 +90,30 @@ public:
     // DJ filter on the loop, not on the mix: -1 low-pass .. 0 off .. 1 high-pass.
     void setFilter(float x) { filterTo_ = x; }
     float filter() const { return filterTo_; }
+    // Stutter: the piece of the loop that is playing repeats, `len` long (1/256
+    // frame, from kStutterMin; 0 = off), on a grid of such pieces from the loop's
+    // start. The loop runs on under it (loopPosition()): that is where it is
+    // heard again afterwards.
+    void setStutter(uint32_t len) { stutReq_ = len; }
+    bool stuttering() const { return stutLen_ != 0; }
+    uint32_t pieceStart() const { return uint32_t(stutFrom_ >> 32); }   // frames, while stuttering()
+    uint32_t pieceFrames() const { return stutLen_ >> 8; }
+
+    // Average level (0..1, both channels) of the loop's frames from .. from + n,
+    // one in four read. Main loop: the audio side only reads a frozen loop.
+    float level(uint32_t from, uint32_t n) const;
 
 private:
     void frame(uint32_t p, float& a, float& b) const;
     void stepRate();
     void play(float* l, float* r, uint32_t n);
+    void render(float* l, float* r, uint32_t n, uint64_t pos) const;
+    void changeStutter();
+    uint64_t wrapped(uint64_t pos) const { return pos >> 32 >= len_ ? pos - (uint64_t(len_) << 32) : pos; }
+    void jumpFrom(uint64_t pos) {
+        ghost_ = pos;
+        ghostLeft_ = kStutterFade;
+    }
     void applyFilter(float* l, float* r, uint32_t n);
     template <int kType>
     void runFilter(float* l, float* r, uint32_t n, const audio::FiltCoef& t, float wetTo);
@@ -115,6 +138,11 @@ private:
     volatile float filterTo_ = 0.0f;
     float filter_ = 0.0f, wet_ = 0.0f;   // at the end of the last block
     audio::SampleFilter svf_[2];         // left, right; the coefficients in the first
+    volatile uint32_t stutReq_ = 0;
+    uint32_t stutLen_ = 0;                          // the one playing (1/256 frame)
+    uint64_t stutFrom_ = 0, rep_ = 0, run_ = 0;     // 32.32: the piece, the place in it, frames since its start
+    uint64_t ghost_ = 0;                            // what a jump left, fading out
+    uint32_t ghostLeft_ = 0;                        // frames
     bool recording_ = false;
     volatile bool fade_ = false;
     bool mixing_ = false;

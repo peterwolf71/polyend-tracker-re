@@ -60,8 +60,6 @@ bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, vo
     loopDrop_ = false;
     loopBlend_ = true;   // until the new tempo is known
     if (holding) {
-        looper.setFader(0.0f);   // turned for the project that failed
-        looper.setFilter(0.0f);
         openBehindLoop();
     } else {
         loopBpm_ = seq.effectiveTempo();
@@ -87,6 +85,18 @@ void App::setLoopFader(float x) {
 void App::setLoopFilter(float x) {
     if (loopMixing()) looper.setFilter(x < -1.0f ? -1.0f : x > 1.0f ? 1.0f : float(std::lround(x * 100.0f)) * 0.01f);
 }
+
+// In 1/256 frame; doubled when too short to repeat, 0 when the loop is no longer.
+uint32_t App::loopPiece(uint32_t twelfths) const {
+    const uint64_t loop = uint64_t(looper.loopFrames()) << 8;
+    const uint32_t steps = loopPulses_ / uint32_t(seq::kTicksPerStep / seq::kTicksPerExtClock);
+    if (!twelfths || !steps || !loopMixing()) return 0;
+    uint64_t len = loop * twelfths / (12u * steps);
+    while (len && len < kStutterMin) len *= 2u;
+    return len < loop ? uint32_t(len) : 0;
+}
+
+void App::setLoopStutter(uint32_t twelfths) { looper.setStutter(loopPiece(twelfths)); }
 
 const char* App::loopProjectName() const { return g_loopFrom; }
 const char* App::loopNextName() const { return g_loopName; }
@@ -114,6 +124,10 @@ void App::loopLoadOpened(void* ctx, bool ok) {
             a.attachSequencer();
         }
         a.loopStops_ = a.seq.stopCount();
+        if (!ok) {   // turned for the project that failed; out of reach while it holds
+            a.looper.setFader(0.0f);
+            a.looper.setFilter(0.0f);
+        }
         if (ok && a.loopMix_) {
             a.loopRate_ = 0.0f;
             a.followTempo();

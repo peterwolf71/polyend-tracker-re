@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <string>
 
 #include "app/project_fields.h"
+#include "formats/wav.h"
 #include "ui/screens.h"
 
 using namespace ot;
@@ -548,6 +550,7 @@ namespace {
 void browseAndMix(Harness& h, const char* name, uint8_t key = btn::F5) {
     App& a = *h.app;
     setup(h);
+    CHECK(a.openProject("Projects", "Current"));   // the option cleared the samples: reloaded, as Config does
     const std::string pats = std::string("Projects/") + name + "/patterns/pattern_";
     const std::vector<uint8_t> first = h.fs.files.at(pats + "01.mtp");
     for (int i = 10; i < 90; ++i) h.fs.files[pats + std::to_string(i) + ".mtp"] = first;
@@ -628,6 +631,146 @@ TEST(f1_and_f2_choose_what_the_encoder_turns) {
     CHECK(std::fabs(a.looper.filter() - 0.12f) < 0.001f);   // it stays on
 }
 
+namespace {
+// One block of audio: its first sample.
+float heard(Harness& h) {
+    int16_t out[256];
+    h.audio.fn(out, 128, h.audio.ctx);
+    return float(out[0]);
+}
+}  // namespace
+
+TEST(pads_repeat_the_loop_and_let_it_go_where_it_would_be) {
+    Harness h, ref;
+    for (Harness* p : {&h, &ref}) {
+        App& a = *p->app;
+        browseAndMix(*p, "Target");
+        CHECK(runUntil(*p, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready && !a.looper.gliding(); }));
+    }
+    App& a = *h.app;
+    CHECK_EQ(a.looper.loopPosition(), ref.app->looper.loopPosition());
+    // The lights: neighbours differ, the one held is full.
+    CHECK(h.leds.level[0] > 0 && h.leds.level[0] == h.leds.level[13]);
+    CHECK(h.leds.level[0] != h.leds.level[2] && h.leds.level[0] != h.leds.level[24]);
+    const auto both = [&](int blocks) {
+        for (int i = 0; i < blocks; ++i) {
+            h.audio.pump(1);
+            ref.audio.pump(1);
+        }
+    };
+    h.push(InputEvent::kPadDown, 18);   // 1/16
+    h.run(0);
+    both(3);
+    CHECK(a.looper.stuttering());
+    CHECK(h.leds.level[19] == h.leds.level[18] && h.leds.level[19] > h.leds.level[0]);
+    h.push(InputEvent::kPadDown, 46);   // 1/64 triplet on top of it: the last one counts
+    h.run(0);
+    both(30);
+    h.push(InputEvent::kPadUp, 46);     // back to the one still held
+    h.run(0);
+    both(30);
+    CHECK(a.looper.stuttering());
+    CHECK_EQ(a.looper.loopPosition(), ref.app->looper.loopPosition());
+    h.push(InputEvent::kPadUp, 18);
+    h.run(0);
+    both(3);
+    CHECK(!a.looper.stuttering());
+    for (int i = 0; i < 200; ++i) CHECK_EQ(heard(h), heard(ref));
+}
+
+// Held through the start of the new project: it starts with the loop all the same.
+TEST(a_stutter_does_not_move_the_start_of_b) {
+    Harness h;
+    App& a = *h.app;
+    mixTo(h, 124.0f, 132.0f);
+    a.ui.switchTo(kModLoopMix);
+    CHECK(runUntil(h, 2000, [&] { return !a.looper.gliding(); }));
+    CHECK(runUntil(h, 4000, [&] { return a.looper.loopPosition() > a.looper.loopFrames() / 2; }));
+    h.push(InputEvent::kPadDown, 4);
+    a.setLoopFader(0.4f);
+    h.run(0);
+    int blocks = 0;
+    for (; blocks < 4000 && a.loopLoadState() == App::LoopLoad::Ready; ++blocks) h.audio.pump(1);
+    CHECK(a.loopLoadState() == App::LoopLoad::Mixing);
+    CHECK_EQ(a.looper.loopPosition(), uint32_t(128.0f * 132.0f / 124.0f));
+    CHECK(a.looper.stuttering());
+    h.tap(btn::Pattern);   // the pad then plays on that screen: no repeat goes on unseen
+    h.run(0);
+    h.audio.pump(3);
+    CHECK(!a.looper.stuttering());
+}
+
+// Bars of the loop's level on the screen: x -> height.
+namespace {
+std::map<int, int> bars(Harness& h) {
+    h.app->ui.render();
+    std::map<int, int> out;
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    for (size_t i = 0; i + 1 < h.disp.last.size(); ++i)
+        if (std::sscanf(h.disp.last[i].c_str(), "VERTEX %d %d", &x0, &y0) == 2 &&
+            std::sscanf(h.disp.last[i + 1].c_str(), "VERTEX %d %d", &x1, &y1) == 2) {
+            if (y0 >= 140 && y1 <= 224 && x1 - x0 >= 2 && x1 - x0 <= 4 && y0 + y1 >= 364 && y0 + y1 <= 370) out[x0] = y1 - y0;
+            ++i;
+        }
+    return out;
+}
+}  // namespace
+
+// A quiet note at the start, one four times louder in the middle.
+TEST(the_screen_draws_the_level_of_the_loop) {
+    Harness h;
+    App& a = *h.app;
+    const int half = (a.pattern().tracks[0].lastStep + 1) / 2;
+    for (int n = 0; n < 2; ++n) {
+        std::vector<int16_t> tone(6000);
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = int16_t((i % 100 < 50 ? 1 : -1) * (n ? 12000 : 3000));
+        std::vector<uint8_t> wav(tone.size() * 2 + 64);
+        wav.resize(wavEncode(tone.data(), uint32_t(tone.size()), 1, wav.data(), wav.size()));
+        h.fs.files["tone.wav"] = wav;
+        CHECK(a.importSample("tone.wav", n));
+        Step& s = a.pattern().tracks[0].steps[n * half];
+        s.note = 60;
+        s.instrument = uint8_t(n);
+    }
+    a.patternEdited();
+    browseAndMix(h, "Target");
+    h.run(300);
+    CHECK(a.jobBusy());   // measured while it loads, without holding it up
+    const std::map<int, int> b = bars(h);
+    CHECK(b.size() >= 148 && b.size() <= 150);
+    int loud = 0, quiet = 0;
+    for (auto& [x, height] : b) {
+        loud += height > 60;
+        quiet += x < 200 && height > 12;
+        CHECK(height <= (x < 396 ? 28 : x < 500 ? 80 : 12));
+    }
+    CHECK(loud >= 3);
+    CHECK(quiet >= 3);
+}
+
+TEST(a_note_held_from_another_screen_ends_with_its_pad) {
+    Harness h;
+    App& a = *h.app;
+    std::vector<int16_t> tone(20000, 9000);
+    std::vector<uint8_t> wav(tone.size() * 2 + 64);
+    wav.resize(wavEncode(tone.data(), uint32_t(tone.size()), 1, wav.data(), wav.size()));
+    h.fs.files["tone.wav"] = wav;
+    CHECK(a.importSample("tone.wav", 0));
+    a.setCurrentInstrument(0);
+    mixTo(h, 124.0f, 132.0f);
+    a.setLoopFader(0.5f);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+    a.ui.switchTo(kModInstrument);
+    h.push(InputEvent::kPadDown, 20);
+    h.run(10);
+    CHECK(a.auditionTrack(20) >= 0);
+    h.tap(btn::File);
+    CHECK(a.ui.active() == kModLoopMix);
+    h.push(InputEvent::kPadUp, 20);
+    h.run(10);
+    CHECK_EQ(a.auditionTrack(20), -1);
+}
+
 TEST(drop_b_while_it_loads_starts_it_once_loaded) {
     for (uint8_t key : {btn::F8, btn::Play}) {
         Harness h;
@@ -694,6 +837,61 @@ TEST(a_failed_loop_mix_goes_back_to_the_list) {
     CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
     CHECK(a.ui.active() == kModLoopMix);
     CHECK(a.looper.fader() == 0.0f);
+}
+
+// The load breaks off with the controls turned: the loop that holds has no screen, and the
+// next project must not come in by itself.
+TEST(a_load_that_breaks_off_resets_the_controls) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    h.enc(5);
+    h.tap(btn::F2);
+    h.enc(-20);
+    h.push(InputEvent::kPadDown, 6);
+    h.run(0);
+    h.audio.pump(2);
+    CHECK(a.looper.fader() > 0.0f && a.looper.filter() < 0.0f && a.looper.stuttering());
+    CHECK(a.jobBusy());
+    a.abortJob();
+    CHECK(a.loopLoadState() == App::LoopLoad::Holding);
+    h.run(10);
+    h.audio.pump(3);
+    CHECK(a.ui.active() == kModFile);
+    CHECK(a.looper.frozen());
+    CHECK(a.looper.fader() == 0.0f);
+    CHECK(a.looper.filter() == 0.0f);
+    CHECK(!a.looper.stuttering());
+    h.push(InputEvent::kPadUp, 6);
+    FileScreen& f = *static_cast<FileScreen*>(a.ui.screen(kModFile));
+    for (f.cursor = 0; std::string(f.entries[f.cursor]) != "Target";) ++f.cursor;
+    h.tap(btn::F5);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    h.audio.pump(int(2 * a.looper.loopFrames() / 128));
+    CHECK(a.loopLoadState() == App::LoopLoad::Ready);   // B waits
+}
+
+// Half a bar of an 8-step pattern is all of it: nothing to repeat, so no light and no text.
+TEST(a_pad_with_nothing_to_repeat_does_nothing) {
+    Harness h;
+    App& a = *h.app;
+    for (auto& t : a.pattern().tracks) t.lastStep = 7;
+    a.patternEdited();
+    browseAndMix(h, "Target");
+    h.run(10);
+    CHECK_EQ(h.leds.level[0], 0);
+    CHECK(h.leds.level[2] > 0);
+    h.push(InputEvent::kPadDown, 4);   // 1/8
+    h.push(InputEvent::kPadDown, 0);   // 1/2 over it
+    h.run(0);
+    h.audio.pump(3);
+    CHECK(a.looper.stuttering());
+    CHECK(shows(h, "Repeat 1/8"));
+    h.push(InputEvent::kPadUp, 4);
+    h.run(0);
+    h.audio.pump(3);
+    CHECK(!a.looper.stuttering());
+    CHECK(!shows(h, "Repeat 1/"));
 }
 
 TEST(loop_load_keeps_its_popup) {

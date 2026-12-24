@@ -966,7 +966,9 @@ private:
 
 // [I] Loop Mix (app/loop_load.cpp, screen_loop_mix.cpp): the crossfader between
 // the loop of the old project and the new one, and a filter on the loop. F1 / F2
-// choose what the encoder turns (F2 again: filter off); F7 Stop Loop, F8 Drop B. Shown from the moment the loop takes over: while the new
+// choose what the encoder turns (F2 again: filter off); F7 Stop Loop, F8 Drop B. Pads:
+// blocks of 2 x 2, held, repeat a piece of the loop: 1/2 to 1/64 from left to
+// right, the same as triplets below. Shown from the moment the loop takes over: while the new
 // project loads it replaces the progress popup and is the only screen
 // (Ui::dispatchButton). Leaves for the Pattern screen when the loop is over.
 class LoopMixScreen final : public Screen {
@@ -977,14 +979,24 @@ public:
     void update(uint32_t now) override;
     void draw(Gfx& g) override;
     void onButton(uint8_t id, uint8_t state) override;
-    void onPad(uint8_t pad, uint8_t state) override { (void)pad; (void)state; }
+    void stop() override;
+    void onPad(uint8_t pad, uint8_t state) override;
     bool padsPlayNotes() const override { return false; }
-    void padLeds(uint8_t* levels) override { (void)levels; }
+    void padLeds(uint8_t* levels) override;
     void onEncoder(int d) override;
 
 private:
     uint32_t shown_ = 0;
     bool filter_ = false;   // the encoder turns the filter, not the crossfader
+    int8_t pad_ = -1;       // the pad whose piece repeats
+    static constexpr int kColumns = 150;
+    uint8_t wave_[kColumns] = {};   // level of the loop, 255 = its loudest column
+    float loudest_ = 0.0f;
+    uint8_t columns_ = 0;           // measured so far
+    void measure();
+    void drawWave(Gfx& g) const;
+    void repeat(int pad);
+    bool repeats(int pad) const;   // false: its piece is as long as the loop, or longer
 };
 
 // ---------------------------------------------------------------------------

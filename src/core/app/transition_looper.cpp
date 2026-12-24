@@ -2,6 +2,7 @@
 #include "app/transition_looper.h"
 
 #include <cmath>
+#include <cstdlib>
 
 #include "audio/dsp.h"
 #include "audio/ring_io.h"
@@ -79,8 +80,21 @@ bool TransitionLooper::freeze(uint32_t frames) {
         return false;
     start_ = (write_ + cap_ - frames) % cap_;
     faderTo_ = filterTo_ = 0.0f;   // a turn may have come in as the last loop ended
+    stutReq_ = 0;
     len_ = frames;
     return true;
+}
+
+float TransitionLooper::level(uint32_t from, uint32_t n) const {
+    if (!cap_ || n < 4u) return 0.0f;
+    uint32_t sum = 0;   // up to 65535 reads of 65536
+    uint32_t at = (start_ + from) % cap_;
+    for (uint32_t i = 0; i < n / 4u; ++i) {
+        sum += uint32_t(std::abs(int32_t(buf_[2u * at])) + std::abs(int32_t(buf_[2u * at + 1u])));
+        at += 4u;
+        if (at >= cap_) at -= cap_;
+    }
+    return float(sum) / float(n / 4u) * (1.0f / 65536.0f);
 }
 
 void TransitionLooper::release() {
@@ -95,6 +109,7 @@ void TransitionLooper::release() {
     gainLoop_ = guard_ = 1.0f;
     gainMix_ = 0.0f;
     filterTo_ = filter_ = wet_ = 0.0f;
+    stutReq_ = stutLen_ = ghostLeft_ = 0;
     recording_ = fade_ = mixing_ = onBlocks_ = align_ = false;
 }
 
@@ -149,7 +164,7 @@ bool TransitionLooper::loopBlock(float* l, float* r, uint32_t n) {
     const bool alone = !mixing_ && !fade_;   // the loop takes the place of the mix
     float* const a = alone ? l : bufL;
     float* const b = alone ? r : bufR;
-    if (alone && !onBlocks_) read(a, b, n);
+    if (alone && !onBlocks_ && !stutReq_ && !stutLen_ && !ghostLeft_) read(a, b, n);
     else play(a, b, n);
     applyFilter(a, b, n);
     if (!alone) mix(l, r, a, b, n);
@@ -188,11 +203,83 @@ void TransitionLooper::read(float* l, float* r, uint32_t n) {
     pos_ = uint64_t(p) << 32;
 }
 
-// The same at any speed.
+// A pad pressed, changed or released, at the start of a block. One block later
+// while the last jump still fades, or when the piece starts over in this one:
+// there is one fade at a time.
+void TransitionLooper::changeStutter() {
+    const uint32_t want = stutReq_;
+    if (want == stutLen_ || ghostLeft_ || (want && want < kStutterMin)) return;
+    const uint64_t len = uint64_t(want) << 24;
+    if (!stutLen_) {
+        rep_ = run_ = pos_ % len;   // the piece already plays: nothing jumps
+        stutFrom_ = pos_ - rep_;
+    } else if (!want) {
+        const uint64_t from = wrapped(stutFrom_ + rep_);
+        if (from != pos_) jumpFrom(from);
+    } else {
+        // A shorter piece keeps the start; a longer one takes the start of the
+        // piece of its own grid around it (lengths are rounded: a few frames
+        // off count as on it).
+        uint64_t back = 0;
+        if (want > stutLen_) {
+            const uint64_t near = uint64_t(4) << 32, off = (stutFrom_ + near) % len;
+            if (off > 2u * near) back = off - near;
+        }
+        const uint64_t rep = (run_ + back) % len;
+        if (len - rep <= inc_ * audio::kBlock) return;
+        const uint64_t from = wrapped(stutFrom_ + rep_), to = wrapped(stutFrom_ - back + rep);
+        if (from != to) jumpFrom(from);
+        stutFrom_ -= back;
+        run_ += back;
+        rep_ = rep;
+    }
+    stutLen_ = want;
+}
+
+// The same at any speed, or a piece of it over and over.
 void TransitionLooper::play(float* l, float* r, uint32_t n) {
+    changeStutter();
+    uint32_t jump = 0;   // frame of this block the fade starts (or goes on) at
+    if (!stutLen_) {
+        render(l, r, n, pos_);
+    } else {
+        const uint64_t end = uint64_t(stutLen_) << 24;
+        const uint32_t k = rep_ + inc_ * n < end ? n : uint32_t((end - rep_ + inc_ - 1u) / inc_);
+        render(l, r, k, wrapped(stutFrom_ + rep_));
+        rep_ += inc_ * k;
+        if (rep_ >= end) {
+            jumpFrom(wrapped(stutFrom_ + rep_));
+            jump = k;
+            rep_ -= end;
+            render(l + k, r + k, n - k, wrapped(stutFrom_ + rep_));
+            rep_ += inc_ * (n - k);
+        }
+        run_ += inc_ * n;
+    }
+    if (ghostLeft_ && jump < n) {
+        float a[kStutterFade], b[kStutterFade];
+        const uint32_t m = ghostLeft_ < n - jump ? ghostLeft_ : n - jump;
+        render(a, b, m, ghost_);
+        for (uint32_t i = 0; i < m; ++i) {
+            const float g = float(ghostLeft_ - i) * (1.0f / float(kStutterFade));
+            l[jump + i] += (a[i] - l[jump + i]) * g;
+            r[jump + i] += (b[i] - r[jump + i]) * g;
+        }
+        ghost_ = wrapped(ghost_ + inc_ * m);
+        ghostLeft_ -= m;
+    }
+    pos_ += inc_ * n;
+    if (loopPosition() >= len_) {   // the loop starts over
+        pos_ -= uint64_t(len_) << 32;
+        align_ = onBlocks_;
+    }
+}
+
+void TransitionLooper::render(float* l, float* r, uint32_t n, uint64_t pos) const {
+    if (!n) return;
     // Catmull-Rom through the four frames around the position: one more is read
     // per frame passed, straight from the ring outside the loop's faded end.
-    const uint32_t len = len_, plain = len - kLoopFadeFrames, was = loopPosition();
+    const uint32_t len = len_, plain = len - kLoopFadeFrames, was = uint32_t(pos >> 32);
     uint32_t next = was ? was - 1u : len - 1u, runEnd = 0;
     const int16_t* s = nullptr;
     const auto fetch = [&](float& a, float& b) {
@@ -215,7 +302,7 @@ void TransitionLooper::play(float* l, float* r, uint32_t n) {
     fetch(l2, r2);
     fetch(l3, r3);
     OT_SDRAM_ACCESS(2u * n + 8u);
-    uint32_t frac = uint32_t(pos_);
+    uint32_t frac = uint32_t(pos);
     const uint32_t incFrac = uint32_t(inc_), incInt = uint32_t(inc_ >> 32);
     for (uint32_t i = 0; i < n; ++i) {
         const float f = float(frac) * (1.0f / 4294967296.0f), f2 = f * f, f3 = f2 * f;
@@ -231,9 +318,6 @@ void TransitionLooper::play(float* l, float* r, uint32_t n) {
             fetch(l3, r3);
         }
     }
-    const uint32_t p = next >= 3u ? next - 3u : next + len - 3u;   // next is three frames ahead
-    if (p < was) align_ = onBlocks_;                               // the loop started over
-    pos_ = uint64_t(p) << 32 | frac;
 }
 
 template <int kType>

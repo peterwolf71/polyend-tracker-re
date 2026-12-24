@@ -574,6 +574,10 @@ public:
     void setLoopFader(float x);
     // DJ filter on the loop: -1 low-pass .. 0 off .. 1 high-pass, in 1 % steps.
     void setLoopFilter(float x);
+    // Stutter: repeats the piece of the loop that plays, `twelfths` of a step
+    // long, until 0; the loop then goes on where it would be without it.
+    void setLoopStutter(uint32_t twelfths);
+    bool loopHasPiece(uint32_t twelfths) const { return loopPiece(twelfths) != 0; }
     // False: the tempos are too far apart to play together, only to drop.
     bool loopBlends() const { return loopBlend_; }
     float loopTempo() const { return loopBpm_ * looper.rate(); }
@@ -840,6 +844,7 @@ private:
     void loopLoadBlock(bool playing, uint32_t endedSteps);
     void startBehindLoop();
     void followTempo();
+    uint32_t loopPiece(uint32_t twelfths) const;
     bool loopAlone() const {
         return loopState_ == LoopLoad::Loading || loopState_ == LoopLoad::Dropping || loopState_ == LoopLoad::Ready;
     }

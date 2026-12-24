@@ -297,6 +297,153 @@ TEST(a_new_loop_starts_without_the_filter) {
     CHECK(peak > 0.29f);
 }
 
+namespace {
+// A loop of 32000 frames whose frame p plays as p.
+struct Ramp {
+    std::vector<int16_t> buf = std::vector<int16_t>(65536 * 2);
+    TransitionLooper t;
+    Ramp() {
+        t.setBuffer(buf.data(), 65536);
+        t.setRecording(true);
+        uint32_t k = 0;
+        feed(t, k, 32768);
+        CHECK(t.freeze(32000));
+    }
+    std::vector<int> play(int blocks) {
+        std::vector<int> out;
+        for (float f : ::play(t, blocks)) out.push_back(int(std::lround(f * 32767.0f)) - 768);
+        return out;
+    }
+};
+}  // namespace
+
+// Pressed in the piece 4000..8000 of the grid: it plays to its end, then again. Released,
+// the loop is where it would have been.
+TEST(a_stutter_repeats_a_piece_on_the_grid_and_slips) {
+    Ramp r;
+    std::vector<int> out = r.play(40);
+    r.t.setStutter(4000u << 8);
+    const std::vector<int> held = r.play(140);
+    out.insert(out.end(), held.begin(), held.end());
+    CHECK_EQ(r.t.loopPosition(), 180u * 128u);   // runs on under it
+    r.t.setStutter(0);
+    const std::vector<int> after = r.play(40);
+    out.insert(out.end(), after.begin(), after.end());
+    int wrong = 0, repeats = 0;
+    for (int f = 0; f < int(out.size()); ++f) {
+        const bool on = f >= 40 * 128 && f < 180 * 128;
+        const int since = on ? (f - 4000) % 4000 : f - 180 * 128;   // frames since the last jump
+        if ((on && f >= 8000 && since < int(kStutterFade)) || (!on && since >= 0 && since < int(kStutterFade))) continue;
+        const int want = on ? 4000 + (f - 4000) % 4000 : f;
+        wrong += std::abs(out[size_t(f)] - want) > 1;
+        repeats += on && want == 4100;
+    }
+    CHECK_EQ(wrong, 0);
+    CHECK_EQ(repeats, 4);
+}
+
+// A roll: from 4000 to 1000 frames, the same start, still on the grid.
+TEST(another_length_keeps_the_start_and_the_grid) {
+    Ramp r;
+    r.play(40);   // at 5120
+    r.t.setStutter(4000u << 8);
+    r.play(60);   // 12800: the repeat is at 800 of 4000
+    r.t.setStutter(1000u << 8);
+    const std::vector<int> out = r.play(60);
+    int wrong = 0;
+    for (int i = 128; i < int(out.size()); ++i) {
+        const int at = (12800 + i - 4000) % 1000;
+        if (at >= int(kStutterFade)) wrong += std::abs(out[size_t(i)] - (4000 + at)) > 1;
+    }
+    CHECK_EQ(wrong, 0);
+}
+
+// Pressed late in a longer piece: that one starts on its own grid, not where the short one did.
+TEST(a_longer_piece_starts_on_its_own_grid) {
+    for (uint32_t longer : {4000u, 4001u}) {   // rounded lengths: not quite a multiple
+        for (int late : {0, 1}) {
+            Ramp r;
+            r.play(late ? 43 : 32);   // at 5504 / 4096: the piece 5000 / 4000
+            r.t.setStutter(1000u << 8);
+            r.play(20);
+            r.t.setStutter(longer << 8);
+            r.play(40);
+            const int now = int(r.t.loopPosition());
+            const std::vector<int> out = r.play(32);
+            const int start = late && longer == 4001u ? 4001 : 4000;
+            int wrong = 0, seen = 0;
+            for (int i = 0; i < int(out.size()); ++i) {
+                const int at = (now + i - start) % int(longer);
+                if (at < int(kStutterFade) + 4) continue;
+                wrong += std::abs(out[size_t(i)] - (start + at)) > 2;
+                ++seen;
+            }
+            CHECK(seen > 3900);
+            CHECK_EQ(wrong, 0);
+        }
+    }
+}
+
+// Pads at any moment, at any speed, over many passes of the loop.
+TEST(a_stutter_never_clicks) {
+    uint32_t seed = 1;
+    const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    for (float rate : {1.0f, 1.0645f, 0.9f, 2.0f}) {
+        std::vector<int16_t> buf(65536 * 2);
+        TransitionLooper t;
+        t.setBuffer(buf.data(), 65536);
+        sineLoop(t, 44000, 100.0f, 0.5f);
+        if (rate != 1.0f) {
+            t.startMix();
+            t.setRate(rate);
+        }
+        std::vector<float> v;
+        for (int i = 0; i < 1500; ++i) {
+            const uint32_t k = rnd(8);
+            t.setStutter(k > 5 ? 0 : k == 5 ? 44000u * 128u : k == 4 ? kStutterMin : (11000u << 8 >> k) + rnd(500));
+            const std::vector<float> w = play(t, 1 + int(rnd(12)));
+            v.insert(v.end(), w.begin(), w.end());
+        }
+        float jump = 0.0f;
+        for (size_t i = 1; i < v.size(); ++i) jump = std::max(jump, std::fabs(v[i] - v[i - 1]));
+        // The sine's slope, and a fade between two opposite points of it.
+        CHECK(jump < 0.5f * 2.0f * kPi * 100.0f / 44000.0f * rate + 1.0f / float(kStutterFade));
+    }
+}
+
+TEST(the_level_follows_the_loop_across_the_end_of_the_ring) {
+    std::vector<int16_t> buf(kCap * 2);
+    TransitionLooper t;
+    t.setBuffer(buf.data(), kCap);
+    CHECK(t.level(0, 128) == 0.0f);
+    t.setRecording(true);
+    // 0.5 in the first half of the loop, silence in the second; the loop straddles the ring's end.
+    for (int b = 0; b < 20; ++b) {
+        float l[128];
+        for (float& v : l) v = b >= 12 && b < 16 ? (&v - l) & 1 ? -0.5f : 0.5f : 0.0f;
+        t.tapBlock(l, l, 128);
+    }
+    CHECK(t.freeze(1024));
+    CHECK(std::fabs(t.level(0, 512) - 0.5f) < 0.001f);
+    CHECK(t.level(512, 512) == 0.0f);
+    CHECK(std::fabs(t.level(256, 512) - 0.25f) < 0.001f);
+}
+
+TEST(a_new_loop_starts_without_a_stutter) {
+    Ramp r;
+    r.t.setStutter(4000u << 8);
+    r.play(100);
+    r.t.fadeOut();
+    r.play(1);
+    r.t.setStutter(4000u << 8);   // pressed as the loop ends
+    r.t.setRecording(true);
+    uint32_t k = 0;
+    feed(r.t, k, 32768);
+    CHECK(r.t.freeze(32000));
+    const std::vector<int> out = r.play(100);
+    CHECK_EQ(out[12000], 12000);
+}
+
 TEST(same_buffer_keeps_the_frozen_loop) {
     std::vector<int16_t> buf(kCap * 2);
     TransitionLooper t;
