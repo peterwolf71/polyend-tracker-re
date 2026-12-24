@@ -39,6 +39,7 @@ OT_SDRAM_BSS char g_loopName[mt::kNameMax + 1];
 OT_SDRAM_BSS char g_loopFrom[mt::kNameMax + 1];   // the project the loop comes from
 constexpr float kMaxBlend = 1.12f;   // tempo ratio: about two semitones
 constexpr float kGlideSteps = 16.0f;
+constexpr uint32_t kTapeSteps = 8;   // until the tape has stopped
 }  // namespace
 
 bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, void* ctx, bool mix) {
@@ -97,6 +98,15 @@ uint32_t App::loopPiece(uint32_t twelfths) const {
 }
 
 void App::setLoopStutter(uint32_t twelfths) { looper.setStutter(loopPiece(twelfths)); }
+
+// A step of the loop in 1/256 frame; 0 without its screen.
+uint32_t App::loopStep() const {
+    const uint32_t steps = loopPulses_ / uint32_t(seq::kTicksPerStep / seq::kTicksPerExtClock);
+    return steps && loopMixing() ? uint32_t((uint64_t(looper.loopFrames()) << 8) / steps) : 0;
+}
+
+void App::setLoopReverse(bool on) { looper.setReverse(on ? loopStep() : 0); }
+void App::setLoopTape(bool on) { looper.setTape(on ? kTapeSteps * (loopStep() >> 8) : 0); }
 
 const char* App::loopProjectName() const { return g_loopFrom; }
 const char* App::loopNextName() const { return g_loopName; }

@@ -578,6 +578,10 @@ public:
     // long, until 0; the loop then goes on where it would be without it.
     void setLoopStutter(uint32_t twelfths);
     bool loopHasPiece(uint32_t twelfths) const { return loopPiece(twelfths) != 0; }
+    // The loop (or the piece that repeats) backwards while on, the same way.
+    void setLoopReverse(bool on);
+    // What is heard of the loop slows down to a stop while on, the same way.
+    void setLoopTape(bool on);
     // False: the tempos are too far apart to play together, only to drop.
     bool loopBlends() const { return loopBlend_; }
     float loopTempo() const { return loopBpm_ * looper.rate(); }
@@ -845,6 +849,7 @@ private:
     void startBehindLoop();
     void followTempo();
     uint32_t loopPiece(uint32_t twelfths) const;
+    uint32_t loopStep() const;
     bool loopAlone() const {
         return loopState_ == LoopLoad::Loading || loopState_ == LoopLoad::Dropping || loopState_ == LoopLoad::Ready;
     }

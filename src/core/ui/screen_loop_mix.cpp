@@ -39,14 +39,29 @@ void LoopMixScreen::start(int opt) {
     shown_ = 0;
     filter_ = false;
     pad_ = -1;
+    reverse_ = tape_ = false;
     columns_ = 0;
     loudest_ = 0.0f;
     ui_.bar.clear();
+    ui_.bar.set(2, "Reverse");
+    ui_.bar.set(3, "Tape Stop");
     ui_.bar.set(6, "Stop Loop");
     ui_.bar.set(7, "Drop B");
 }
 
-void LoopMixScreen::stop() { repeat(-1); }
+void LoopMixScreen::stop() {
+    repeat(-1);
+    hold(false, false);
+}
+
+void LoopMixScreen::hold(bool reverse, bool tape) {
+    if (reverse == reverse_ && tape == tape_) return;
+    reverse_ = reverse;
+    tape_ = tape;
+    app_.setLoopReverse(reverse);
+    app_.setLoopTape(tape);
+    ui_.dirty();
+}
 
 void LoopMixScreen::repeat(int pad) {
     if (pad == pad_) return;
@@ -91,6 +106,8 @@ void LoopMixScreen::onButton(uint8_t id, uint8_t st) {
     } else if (st == kPress && (id == btn::F1 || id == btn::F2)) {
         if (filter_ && id == btn::F2) app_.setLoopFilter(0.0f);
         filter_ = id == btn::F2;
+    } else if (id == btn::F3 || id == btn::F4) {   // released: update()
+        if (st == kPress) hold(reverse_ || id == btn::F3, tape_ || id == btn::F4);
     } else {
         Screen::onButton(id, st);
     }
@@ -115,7 +132,8 @@ void LoopMixScreen::measure() {
     ui_.dirty();
 }
 
-// Played, to come, and the piece a pad repeats: one colour each.
+// Played, to come, and the piece a pad repeats: one colour each. A second line
+// where the loop is heard under Reverse or Tape Stop.
 void LoopMixScreen::drawWave(Gfx& g) const {
     const TransitionLooper& l = app_.looper;
     const Theme& th = ui_.th();
@@ -138,6 +156,7 @@ void LoopMixScreen::drawWave(Gfx& g) const {
         g.rectsEnd();
     }
     g.fill(kFaderX + now * kPitch, kWaveY - 4, 2, kWaveH + 8, th.text);
+    if (l.reversed() || l.taped()) g.fill(kFaderX + column(l.heardPosition()) * kPitch, kWaveY - 4, 2, kWaveH + 8, th.good);
 }
 
 void LoopMixScreen::update(uint32_t now) {
@@ -148,6 +167,7 @@ void LoopMixScreen::update(uint32_t now) {
         while (held >= 0 && !(ui_.padDown(held) && repeats(held))) --held;
         repeat(held);
     }
+    hold(reverse_ && ui_.isDown(btn::F3), tape_ && ui_.isDown(btn::F4));
     if (!a.loopMixing()) {
         if (a.jobOp() != JobOp::Open) ui_.switchTo(kModPattern);   // else once it has loaded (openDone)
         return;
@@ -181,6 +201,8 @@ void LoopMixScreen::draw(Gfx& g) {
     }
     ui_.bar.set(1, "Filter", t);
     ui_.bar.highlightOnly(filter_ ? 1 : 0);
+    ui_.bar.fill(2, reverse_);
+    ui_.bar.fill(3, tape_);
     ui_.bar.fill(7, a.loopDropping());
     ui_.drawTitle(g, "Loop Mix");
 

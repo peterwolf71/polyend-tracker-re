@@ -20,8 +20,11 @@ constexpr float kFilterLag = 0.08f;       // of the way per block: 35 ms, no ste
 constexpr float kFilterSlew = 0.03f;      // per block at most
 constexpr float kFilterBlend = 0.06f;     // from dry to filtered around the centre
 constexpr float kFilterReso = 0.3f;       // Q 1: 1.2 dB at the cutoff
+constexpr uint32_t kTapeSlice = 32;       // frames at one speed while the tape slows down
+constexpr float kTapeFade = 0.2f;         // below this speed it fades out too
 
 uint64_t rateInc(float rate) { return uint64_t(rate * 4294967296.0f); }
+uint64_t slowed(uint64_t inc, float speed) { return uint64_t(float(inc) * speed); }
 
 // sin(x * pi / 2) for x in 0..1, within 0.02 %.
 float quarterSine(float x) {
@@ -80,7 +83,7 @@ bool TransitionLooper::freeze(uint32_t frames) {
         return false;
     start_ = (write_ + cap_ - frames) % cap_;
     faderTo_ = filterTo_ = 0.0f;   // a turn may have come in as the last loop ended
-    stutReq_ = 0;
+    stutReq_ = revReq_ = tapeReq_ = 0;
     len_ = frames;
     return true;
 }
@@ -109,7 +112,9 @@ void TransitionLooper::release() {
     gainLoop_ = guard_ = 1.0f;
     gainMix_ = 0.0f;
     filterTo_ = filter_ = wet_ = 0.0f;
-    stutReq_ = stutLen_ = ghostLeft_ = 0;
+    stutReq_ = revReq_ = tapeReq_ = ghostLeft_ = 0;
+    head_ = Head();
+    taped_ = false;
     recording_ = fade_ = mixing_ = onBlocks_ = align_ = false;
 }
 
@@ -147,7 +152,7 @@ void TransitionLooper::stepRate() {
         align_ = true;
     } else if (align_ && !mixing_) {
         align_ = false;
-        const uint64_t left = (uint64_t(len_) << 32) - pos_;
+        const uint64_t left = loopEnd() - pos_;
         const uint32_t blocks = uint32_t(float(uint32_t(left >> 32)) / (rate_ * float(audio::kBlock)) + 0.5f);
         const uint32_t frames = blocks * audio::kBlock;
         inc_ = blocks >= kMinAlignBlocks ? (left + frames - 1u) / frames : rateInc(rate_);
@@ -164,7 +169,8 @@ bool TransitionLooper::loopBlock(float* l, float* r, uint32_t n) {
     const bool alone = !mixing_ && !fade_;   // the loop takes the place of the mix
     float* const a = alone ? l : bufL;
     float* const b = alone ? r : bufR;
-    if (alone && !onBlocks_ && !stutReq_ && !stutLen_ && !ghostLeft_) read(a, b, n);
+    const bool plain = !stutReq_ && !revReq_ && !tapeReq_ && !head_.len && !head_.back && !taped_ && !ghostLeft_;
+    if (alone && !onBlocks_ && plain) read(a, b, n);
     else play(a, b, n);
     applyFilter(a, b, n);
     if (!alone) mix(l, r, a, b, n);
@@ -203,80 +209,156 @@ void TransitionLooper::read(float* l, float* r, uint32_t n) {
     pos_ = uint64_t(p) << 32;
 }
 
-// A pad pressed, changed or released, at the start of a block. One block later
-// while the last jump still fades, or when the piece starts over in this one:
-// there is one fade at a time.
-void TransitionLooper::changeStutter() {
-    const uint32_t want = stutReq_;
-    if (want == stutLen_ || ghostLeft_ || (want && want < kStutterMin)) return;
-    const uint64_t len = uint64_t(want) << 24;
-    if (!stutLen_) {
-        rep_ = run_ = pos_ % len;   // the piece already plays: nothing jumps
-        stutFrom_ = pos_ - rep_;
-    } else if (!want) {
-        const uint64_t from = wrapped(stutFrom_ + rep_);
-        if (from != pos_) jumpFrom(from);
-    } else {
+// The piece of the loop for a pad, on the grid of its length around `base`, what
+// would be heard without it.
+void TransitionLooper::setPiece(Head& h, uint64_t& run, uint64_t len, uint64_t base) const {
+    if (!h.len) {
+        run = pos_ % len;   // forwards the piece already plays: nothing jumps
+        h.from = base - base % len;
+    } else if (len > h.len) {
         // A shorter piece keeps the start; a longer one takes the start of the
         // piece of its own grid around it (lengths are rounded: a few frames
-        // off count as on it).
-        uint64_t back = 0;
-        if (want > stutLen_) {
-            const uint64_t near = uint64_t(4) << 32, off = (stutFrom_ + near) % len;
-            if (off > 2u * near) back = off - near;
-        }
-        const uint64_t rep = (run_ + back) % len;
-        if (len - rep <= inc_ * audio::kBlock) return;
-        const uint64_t from = wrapped(stutFrom_ + rep_), to = wrapped(stutFrom_ - back + rep);
-        if (from != to) jumpFrom(from);
-        stutFrom_ -= back;
-        run_ += back;
-        rep_ = rep;
+        // off count as on it). Its time goes to that grid from where the loop was
+        // when the piece started: not the same place if that was under Reverse.
+        const auto past = [len](uint64_t at) {
+            const uint64_t near = uint64_t(4) << 32, off = (at + near) % len;
+            return off > 2u * near ? off - near : 0;
+        };
+        const uint64_t end = loopEnd();
+        run += past((pos_ + end - run % end) % end);
+        h.from -= past(h.from);
     }
-    stutLen_ = want;
+    const uint64_t since = run % len;
+    h.len = len;
+    h.at = h.back && since ? len - since : since;
 }
 
-// The same at any speed, or a piece of it over and over.
-void TransitionLooper::play(float* l, float* r, uint32_t n) {
-    changeStutter();
-    uint32_t jump = 0;   // frame of this block the fade starts (or goes on) at
-    if (!stutLen_) {
-        render(l, r, n, pos_);
+// A pad, Reverse or the tape pressed, changed or released, at the start of a
+// block. One block later while the last jump still fades, or when the piece
+// starts over in this one: there is one fade at a time.
+void TransitionLooper::changeEffects() {
+    if (ghostLeft_) return;
+    const uint32_t beat = revReq_, piece = stutReq_;
+    const uint64_t len = piece && piece < kStutterMin ? head_.len : uint64_t(piece) << 24;
+    const bool back = beat != 0, tape = tapeReq_ != 0;
+    if (back == head_.back && len == head_.len && tape == taped_) return;
+    uint64_t mirror = mirror_, run = run_;
+    if (back && !head_.back) {
+        // Turned round where it is, but for the beat nearest to that.
+        const uint64_t grid = uint64_t(beat) << 24;
+        mirror = (2u * pos_ + grid / 2u) / grid * grid % loopEnd();
+    }
+    const uint64_t base = back ? within(mirror - pos_, loopEnd()) : pos_;
+    Head h = head_;
+    h.back = back;
+    if (!len) {
+        h.from = h.len = 0;
+        h.at = base;
     } else {
-        const uint64_t end = uint64_t(stutLen_) << 24;
-        const uint32_t k = rep_ + inc_ * n < end ? n : uint32_t((end - rep_ + inc_ - 1u) / inc_);
-        render(l, r, k, wrapped(stutFrom_ + rep_));
-        rep_ += inc_ * k;
-        if (rep_ >= end) {
-            jumpFrom(wrapped(stutFrom_ + rep_));
-            jump = k;
-            rep_ -= end;
-            render(l + k, r + k, n - k, wrapped(stutFrom_ + rep_));
-            rep_ += inc_ * (n - k);
-        }
-        run_ += inc_ * n;
+        setPiece(h, run, len, base);
+    }
+    const Head& old = taped_ ? tape_ : head_;
+    const bool letGo = taped_ && !tape;
+    if (letGo || (!taped_ && place(h) != place(old))) {
+        if (len && (back ? h.at + 1u : len - h.at) <= inc_ * audio::kBlock) return;
+        const int64_t step = int64_t(letGo ? slowed(inc_, speed_) : inc_);
+        jumpFrom(place(old), old.back ? -step : step, letGo ? tapeGain_ : 1.0f);
+    }
+    head_ = h;
+    mirror_ = mirror;
+    run_ = run;
+    if (tape && !taped_) {
+        tape_ = h;
+        tapeLen_ = tapeReq_;
+        speed_ = tapeGain_ = 1.0f;
+    }
+    taped_ = tape;
+}
+
+// The next n frames of h, `inc` apart: a piece starts over at its end, at most once.
+void TransitionLooper::hear(Head& h, float* l, float* r, uint32_t n, uint64_t inc) {
+    const int64_t step = h.back ? -int64_t(inc) : int64_t(inc);
+    const uint64_t end = h.len ? h.len : loopEnd();
+    uint32_t k = n, jump = 0;   // frames before that; where the fade starts (or goes on)
+    if (h.len) {
+        const uint64_t left = h.back ? h.at + 1u : end - h.at;
+        if (left <= inc * n) k = uint32_t((left + inc - 1u) / inc);
+    }
+    render(l, r, k, place(h), step);
+    h.at += uint64_t(step * int64_t(k));
+    if (h.len && h.at >= end) {   // also below 0
+        jumpFrom(place(h), step);
+        jump = k;
+        h.at = within(h.at, end);
+        render(l + k, r + k, n - k, place(h), step);
+        h.at += uint64_t(step * int64_t(n - k));
+    } else {
+        h.at = within(h.at, end);
     }
     if (ghostLeft_ && jump < n) {
         float a[kStutterFade], b[kStutterFade];
         const uint32_t m = ghostLeft_ < n - jump ? ghostLeft_ : n - jump;
-        render(a, b, m, ghost_);
+        render(a, b, m, ghost_, ghostStep_);
         for (uint32_t i = 0; i < m; ++i) {
             const float g = float(ghostLeft_ - i) * (1.0f / float(kStutterFade));
-            l[jump + i] += (a[i] - l[jump + i]) * g;
-            r[jump + i] += (b[i] - r[jump + i]) * g;
+            l[jump + i] += (a[i] * ghostGain_ - l[jump + i]) * g;
+            r[jump + i] += (b[i] * ghostGain_ - r[jump + i]) * g;
         }
-        ghost_ = wrapped(ghost_ + inc_ * m);
+        ghost_ = within(ghost_ + uint64_t(ghostStep_ * int64_t(m)), loopEnd());
         ghostLeft_ -= m;
     }
+}
+
+// The tape, a little slower every slice. The slowest part fades out: a stopped
+// tape is silent, not a constant.
+void TransitionLooper::playTape(float* l, float* r, uint32_t n) {
+    const float slower = float(kTapeSlice) * float(inc_) / (4294967296.0f * float(tapeLen_));
+    for (uint32_t i = 0; i < n; i += kTapeSlice) {
+        const uint32_t m = n - i < kTapeSlice ? n - i : kTapeSlice;
+        if (speed_ > 0.0f) {
+            hear(tape_, l + i, r + i, m, slowed(inc_, speed_));
+        } else {
+            for (uint32_t k = i; k < i + m; ++k) l[k] = r[k] = 0.0f;
+            ghostLeft_ = 0;
+            continue;
+        }
+        speed_ = speed_ > slower ? speed_ - slower : 0.0f;
+        const float to = speed_ < kTapeFade ? speed_ / kTapeFade : 1.0f, step = (to - tapeGain_) / float(m);
+        for (uint32_t k = i; k < i + m; ++k) {
+            tapeGain_ += step;
+            l[k] *= tapeGain_;
+            r[k] *= tapeGain_;
+        }
+        tapeGain_ = to;
+    }
+}
+
+// The same at any speed, with the effects held on it.
+void TransitionLooper::play(float* l, float* r, uint32_t n) {
+    if (!head_.len && !head_.back) head_.at = pos_;   // after read(), and startMix()
+    changeEffects();
+    if (taped_) playTape(l, r, n);   // head_ finds its place again when it is let go
+    else hear(head_, l, r, n, inc_);
+    run_ += inc_ * n;
     pos_ += inc_ * n;
     if (loopPosition() >= len_) {   // the loop starts over
-        pos_ -= uint64_t(len_) << 32;
+        pos_ -= loopEnd();
         align_ = onBlocks_;
     }
 }
 
-void TransitionLooper::render(float* l, float* r, uint32_t n, uint64_t pos) const {
+// n frames from pos on, `step` apart; backwards when it is negative.
+void TransitionLooper::render(float* l, float* r, uint32_t n, uint64_t pos, int64_t step) const {
     if (!n) return;
+    if (step < 0) {
+        render(l, r, n, within(pos + uint64_t(step * int64_t(n - 1u)), loopEnd()), -step);
+        for (uint32_t i = 0, k = n - 1u; i < k; ++i, --k) {
+            const float a = l[i], b = r[i];
+            l[i] = l[k], r[i] = r[k];
+            l[k] = a, r[k] = b;
+        }
+        return;
+    }
     // Catmull-Rom through the four frames around the position: one more is read
     // per frame passed, straight from the ring outside the loop's faded end.
     const uint32_t len = len_, plain = len - kLoopFadeFrames, was = uint32_t(pos >> 32);
@@ -303,7 +385,7 @@ void TransitionLooper::render(float* l, float* r, uint32_t n, uint64_t pos) cons
     fetch(l3, r3);
     OT_SDRAM_ACCESS(2u * n + 8u);
     uint32_t frac = uint32_t(pos);
-    const uint32_t incFrac = uint32_t(inc_), incInt = uint32_t(inc_ >> 32);
+    const uint32_t incFrac = uint32_t(step), incInt = uint32_t(uint64_t(step) >> 32);
     for (uint32_t i = 0; i < n; ++i) {
         const float f = float(frac) * (1.0f / 4294967296.0f), f2 = f * f, f3 = f2 * f;
         const float w0 = f2 - 0.5f * (f3 + f), w3 = 0.5f * (f3 - f2), w1 = 1.5f * f3 - 2.5f * f2 + 1.0f;

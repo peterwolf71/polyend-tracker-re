@@ -700,6 +700,149 @@ TEST(a_stutter_does_not_move_the_start_of_b) {
     CHECK(!a.looper.stuttering());
 }
 
+// Next to one left alone: the loop runs on under the effect, and so do its MIDI clock and,
+// where it starts over, the start of the new project.
+TEST(reverse_and_tape_stop_are_held_and_move_nothing_else) {
+    for (uint8_t key : {btn::F3, btn::F4}) for (int pad : {-1, 18}) {
+        const int label = key - btn::F1;
+        Harness h, ref;
+        for (Harness* p : {&h, &ref}) {
+            browseAndMix(*p, "Target");
+            p->midi.sent.clear();
+        }
+        App& a = *h.app;
+        const auto on = [&] { return key == btn::F3 ? a.looper.reversed() : a.looper.taped(); };
+        const auto both = [&](int blocks) {
+            for (int i = 0; i < blocks; ++i) {
+                for (Harness* p : {&h, &ref}) {
+                    p->audio.pump(1);
+                    p->run(10);
+                }
+                CHECK_EQ(a.looper.loopPosition(), ref.app->looper.loopPosition());
+                CHECK_EQ(h.midi.sent.size(), ref.midi.sent.size());
+                CHECK(a.loopLoadState() == ref.app->loopLoadState());
+            }
+        };
+        CHECK_STR(a.ui.bar.label[label].top, key == btn::F3 ? "Reverse" : "Tape Stop");
+        h.down(key);
+        if (pad >= 0) h.push(InputEvent::kPadDown, uint8_t(pad));
+        ref.run(pad >= 0 ? 40 : 20);
+        both(4);
+        CHECK(a.jobBusy());   // already while it loads
+        CHECK(on());
+        CHECK(a.looper.stuttering() == (pad >= 0));
+        CHECK(a.ui.bar.label[label].fill);
+        h.enc(5);
+        ref.enc(5);
+        for (int i = 0; i < 8000 && a.loopLoadState() != App::LoopLoad::Mixing; ++i) both(1);
+        CHECK(a.loopLoadState() == App::LoopLoad::Mixing);   // B came in, under it
+        CHECK(on());
+        both(200);
+        h.up(key);
+        if (pad >= 0) h.push(InputEvent::kPadUp, uint8_t(pad));
+        ref.run(pad >= 0 ? 40 : 20);
+        both(3);
+        CHECK(!on());
+        CHECK(!a.ui.bar.label[label].fill);
+        for (int i = 0; i < 200; ++i) CHECK_EQ(heard(h), heard(ref));
+    }
+}
+
+// What the screen asks for: the nearest step to turn on, half a bar to stop.
+TEST(reverse_turns_on_a_step_and_the_tape_stops_in_eight) {
+    Harness h;
+    App& a = *h.app;
+    const float steps = float(a.pattern().tracks[0].lastStep + 1);
+    browseAndMix(h, "Target");
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready && !a.looper.gliding(); }));
+    const float len = float(a.looper.loopFrames()), step = len / steps;
+    for (int i = 0; i < 6; ++i) {   // here and there in the step
+        h.audio.pump(10 * i + 7);
+        const float at = float(a.looper.loopPosition());
+        h.down(btn::F3);
+        h.audio.pump(2);
+        // The place it turned on, in half steps of the loop.
+        const float turn = float(a.looper.heardPosition()) + float(a.looper.loopPosition());
+        CHECK(std::fabs(std::remainder(turn, step)) < 4.0f);
+        CHECK(std::fabs(std::remainder(turn - 2.0f * at, len)) < step / 2.0f + 4.0f);
+        h.up(btn::F3);
+        h.audio.pump(2);
+    }
+    h.down(btn::F4);
+    h.audio.pump(1);
+    int blocks = 1;
+    for (uint32_t was = 0; blocks < 4000 && was != a.looper.heardPosition(); ++blocks) {
+        was = a.looper.heardPosition();
+        h.audio.pump(1);
+    }
+    CHECK(std::fabs(float(blocks) * 128.0f - 8.0f * step) < 0.03f * 8.0f * step);
+}
+
+TEST(held_together_one_is_let_go_and_the_loop_still_ends) {
+    for (uint8_t end : {btn::F7, btn::F8}) {
+        Harness h;
+        App& a = *h.app;
+        browseAndMix(h, "Target");
+        h.enc(5);
+        CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Mixing; }));
+        const auto lines = [&] {   // full height, over the loop's level
+            a.ui.render();
+            int n = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            for (size_t i = 0; i + 1 < h.disp.last.size(); ++i)
+                n += std::sscanf(h.disp.last[i].c_str(), "VERTEX %d %d", &x0, &y0) == 2 &&
+                     std::sscanf(h.disp.last[i + 1].c_str(), "VERTEX %d %d", &x1, &y1) == 2 && x1 - x0 <= 2 &&
+                     y0 == 142 && y1 >= 225;
+            return n;
+        };
+        CHECK_EQ(lines(), 1);
+        h.down(btn::F3);
+        h.down(btn::F4);
+        h.audio.pump(100);
+        h.run(10);
+        CHECK(a.looper.reversed() && a.looper.taped());
+        CHECK_EQ(lines(), 2);
+        h.up(btn::F3);
+        h.audio.pump(3);
+        CHECK(!a.looper.reversed() && a.looper.taped());
+        h.tap(end);
+        CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Off; }));
+        h.audio.pump(1);
+        CHECK(!a.looper.frozen() && !a.looper.taped());
+        CHECK(a.seq.isPlaying());
+        CHECK_STR(a.project.name, "Target");
+    }
+}
+
+TEST(held_effects_end_with_the_screen_and_with_a_failed_load) {
+    Harness h;
+    App& a = *h.app;
+    browseAndMix(h, "Target");
+    h.down(btn::F3);
+    h.down(btn::F4);
+    h.audio.pump(3);
+    CHECK(a.looper.reversed() && a.looper.taped());
+    a.abortJob();
+    h.run(10);
+    h.audio.pump(3);
+    CHECK(a.ui.active() == kModFile);
+    CHECK(a.looper.frozen());
+    CHECK(!a.looper.reversed() && !a.looper.taped());
+    h.up(btn::F3);
+    h.up(btn::F4);
+    FileScreen& f = *static_cast<FileScreen*>(a.ui.screen(kModFile));
+    for (f.cursor = 0; std::string(f.entries[f.cursor]) != "Target";) ++f.cursor;
+    h.tap(btn::F5);
+    CHECK(runUntil(h, 8000, [&] { return a.loopLoadState() == App::LoopLoad::Ready; }));
+    h.down(btn::F3);
+    h.down(btn::F4);
+    h.audio.pump(3);
+    CHECK(a.looper.reversed() && a.looper.taped());
+    h.tap(btn::Pattern);
+    h.audio.pump(3);
+    CHECK(a.ui.active() == kModPattern);
+    CHECK(!a.looper.reversed() && !a.looper.taped());
+}
+
 // Bars of the loop's level on the screen: x -> height.
 namespace {
 std::map<int, int> bars(Harness& h) {

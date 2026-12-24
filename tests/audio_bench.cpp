@@ -1248,10 +1248,18 @@ int main(int argc, char** argv) {
         looper.setStutter(700u << 8);
         const double stut = timeBlocks(r, 2000, lineNoise);
         report("loopstut", stut);
+        looper.setReverse(700u << 8);
+        const double rev = timeBlocks(r, 2000, lineNoise);
+        report("looprev", rev);
+        looper.setTape(1u << 30);   // hardly slower: the dearest
+        const double tape = timeBlocks(r, 2000, lineNoise);
+        report("looptape", tape);
         std::printf("  (Loop Load: recording %+.0f %s %+.0f SDRAM acc, playing %+.0f %s %+.0f SDRAM acc, "
-                    "mixing %+.0f %s %+.0f SDRAM acc, with the filter %+.0f %s, and a stutter %+.0f %s per block)\n",
+                    "mixing %+.0f %s %+.0f SDRAM acc, with the filter %+.0f %s, a stutter %+.0f %s, reversed "
+                    "%+.0f %s, and on tape %+.0f %s per block)\n",
                     rec - off, kUnit, recAcc - offAcc, play - off, kUnit, playAcc - offAcc, mix - off, kUnit,
-                    mixAcc - offAcc, filt - off, kUnit, stut - off, kUnit);
+                    mixAcc - offAcc, filt - off, kUnit, stut - off, kUnit, rev - off, kUnit, tape - off,
+                    kUnit);
         r.eng->setLoopDeck(nullptr);
     }
     {   // stereo8: the play8 set with stereo instruments (right = other tone)

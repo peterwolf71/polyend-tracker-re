@@ -7,8 +7,8 @@
 // Audio context: loopBlock() (the engine's loop deck, after the mix) and all
 // of the rest that changes something, except setBuffer() (main loop, only while
 // the deck is detached)
-// and glideTo(), setFader(), setFilter(), setStutter() and fadeOut(), which
-// leave a request.
+// and glideTo(), setFader(), setFilter(), setStutter(), setReverse(), setTape()
+// and fadeOut(), which leave a request.
 #pragma once
 
 #include <cstddef>
@@ -24,7 +24,7 @@ constexpr uint32_t kLoopBufferFrames = 393216;
 constexpr size_t kLoopBufferSamples = size_t(kLoopBufferFrames) * 2u;
 constexpr uint32_t kLoopFadeFrames = 128;    // crossfade at the loop point
 constexpr uint32_t kLoopGuardFrames = 256;   // kept before the loop for it
-constexpr uint32_t kStutterFade = 64;        // crossfade at each jump of a stutter
+constexpr uint32_t kStutterFade = 64;        // crossfade at each jump of an effect
 constexpr uint32_t kStutterMin = 512u << 8;  // shortest piece (1/256 frame): one jump a block
 
 // Audio frames in one pattern step. The sequencer advances 128 / 44122.65 s
@@ -90,28 +90,56 @@ public:
     // DJ filter on the loop, not on the mix: -1 low-pass .. 0 off .. 1 high-pass.
     void setFilter(float x) { filterTo_ = x; }
     float filter() const { return filterTo_; }
+    // Effects held on the loop. It runs on under them (loopPosition()): that is
+    // where it is heard again afterwards. heardPosition(): the frame heard next.
     // Stutter: the piece of the loop that is playing repeats, `len` long (1/256
     // frame, from kStutterMin; 0 = off), on a grid of such pieces from the loop's
-    // start. The loop runs on under it (loopPosition()): that is where it is
-    // heard again afterwards.
+    // start.
     void setStutter(uint32_t len) { stutReq_ = len; }
-    bool stuttering() const { return stutLen_ != 0; }
-    uint32_t pieceStart() const { return uint32_t(stutFrom_ >> 32); }   // frames, while stuttering()
-    uint32_t pieceFrames() const { return stutLen_ >> 8; }
+    bool stuttering() const { return head_.len != 0; }
+    uint32_t pieceStart() const { return uint32_t(head_.from >> 32); }   // frames, while stuttering()
+    uint32_t pieceFrames() const { return uint32_t(head_.len >> 32); }
+    // Reverse: the loop, or the piece that repeats, plays backwards. `beat` (1/256
+    // frame, 0 = off): a beat on that grid is still heard on it, so up to half of
+    // one is skipped to turn round. A piece still starts over when it did.
+    void setReverse(uint32_t beat) { revReq_ = beat; }
+    bool reversed() const { return head_.back; }
+    // Tape stop: what is heard slows down to a stop, pitch included, over the time
+    // `frames` of the loop take (0 = off). A pad or Reverse that changes under it is
+    // heard once it is let go.
+    void setTape(uint32_t frames) { tapeReq_ = frames; }
+    bool taped() const { return taped_; }
+    uint32_t heardPosition() const { return uint32_t(place(taped_ ? tape_ : head_) >> 32); }
 
     // Average level (0..1, both channels) of the loop's frames from .. from + n,
     // one in four read. Main loop: the audio side only reads a frozen loop.
     float level(uint32_t from, uint32_t n) const;
 
 private:
+    // What is heard: the whole loop or a piece of it, forwards or backwards. 32.32 frames.
+    struct Head {
+        uint64_t from = 0;   // start of the piece in the loop
+        uint64_t len = 0;    // of the piece; 0: the whole loop
+        uint64_t at = 0;     // place in it
+        bool back = false;
+    };
+    static uint64_t within(uint64_t at, uint64_t end) {   // at most one turn below 0 or past the end
+        return int64_t(at) < 0 ? at + end : at >= end ? at - end : at;
+    }
+    uint64_t loopEnd() const { return uint64_t(len_) << 32; }
+    uint64_t place(const Head& h) const { return within(h.from + h.at, loopEnd()); }
     void frame(uint32_t p, float& a, float& b) const;
     void stepRate();
     void play(float* l, float* r, uint32_t n);
-    void render(float* l, float* r, uint32_t n, uint64_t pos) const;
-    void changeStutter();
-    uint64_t wrapped(uint64_t pos) const { return pos >> 32 >= len_ ? pos - (uint64_t(len_) << 32) : pos; }
-    void jumpFrom(uint64_t pos) {
+    void hear(Head& h, float* l, float* r, uint32_t n, uint64_t inc);
+    void render(float* l, float* r, uint32_t n, uint64_t pos, int64_t step) const;
+    void playTape(float* l, float* r, uint32_t n);
+    void changeEffects();
+    void setPiece(Head& h, uint64_t& run, uint64_t len, uint64_t base) const;
+    void jumpFrom(uint64_t pos, int64_t step, float gain = 1.0f) {
         ghost_ = pos;
+        ghostStep_ = step;
+        ghostGain_ = gain;
         ghostLeft_ = kStutterFade;
     }
     void applyFilter(float* l, float* r, uint32_t n);
@@ -138,11 +166,19 @@ private:
     volatile float filterTo_ = 0.0f;
     float filter_ = 0.0f, wet_ = 0.0f;   // at the end of the last block
     audio::SampleFilter svf_[2];         // left, right; the coefficients in the first
-    volatile uint32_t stutReq_ = 0;
-    uint32_t stutLen_ = 0;                          // the one playing (1/256 frame)
-    uint64_t stutFrom_ = 0, rep_ = 0, run_ = 0;     // 32.32: the piece, the place in it, frames since its start
-    uint64_t ghost_ = 0;                            // what a jump left, fading out
-    uint32_t ghostLeft_ = 0;                        // frames
+    volatile uint32_t stutReq_ = 0, revReq_ = 0;   // 1/256 frame
+    volatile uint32_t tapeReq_ = 0;                // frames
+    Head head_;
+    Head tape_;              // heard instead of it while taped_
+    uint32_t tapeLen_ = 0;
+    float speed_ = 0.0f, tapeGain_ = 0.0f;   // of tape_, at the end of the last block
+    uint64_t run_ = 0;       // 32.32 frames the piece has played: when it starts over
+    uint64_t mirror_ = 0;    // reversed: heard at mirror_ - pos_
+    uint64_t ghost_ = 0;     // what a jump left, fading out
+    int64_t ghostStep_ = 0;
+    float ghostGain_ = 1.0f;
+    uint32_t ghostLeft_ = 0;   // frames
+    bool taped_ = false;
     bool recording_ = false;
     volatile bool fade_ = false;
     bool mixing_ = false;

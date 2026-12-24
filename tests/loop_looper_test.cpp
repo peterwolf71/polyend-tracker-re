@@ -411,6 +411,246 @@ TEST(a_stutter_never_clicks) {
     }
 }
 
+namespace {
+// Frames of `out`, the first one heard with the loop at `pos`, that are not want(position of
+// the loop). The first ones after a jump fade; so do the last of the loop.
+template <typename F>
+int misplaced(const std::vector<int>& out, uint32_t pos, F want) {
+    int wrong = 0;
+    for (size_t i = kStutterFade; i < out.size(); ++i) {
+        const int w = want(int(pos + i) % 32000);
+        if (w >= 0 && w < 32000 - int(kLoopFadeFrames) - 2) wrong += std::abs(out[i] - w) > 1;
+    }
+    return wrong;
+}
+}  // namespace
+
+// Turned round at 5120: a beat (every 1000 frames) must be heard when the loop is on one,
+// so the mirror is at 5000, not at 5120.
+TEST(reversed_the_loop_plays_backwards_on_the_beat_and_slips) {
+    Ramp r;
+    r.play(40);
+    r.t.setReverse(1000u << 8);
+    CHECK_EQ(misplaced(r.play(30), 5120, [](int p) { return 10000 - p; }), 0);   // to 1040
+    CHECK(r.t.reversed());
+    // On through the start of the loop, and through its wrap.
+    CHECK_EQ(misplaced(r.play(300), 70 * 128, [](int p) { return (42000 - p) % 32000; }), 0);
+    CHECK_EQ(r.t.loopPosition(), 370u * 128u % 32000u);   // runs on under it
+    r.t.setReverse(0);
+    CHECK_EQ(misplaced(r.play(40), 370 * 128 % 32000, [](int p) { return p; }), 0);
+    CHECK(!r.t.reversed());
+}
+
+// Whatever is pressed first, the piece starts over (from its end) when the loop is on its grid.
+TEST(a_reversed_piece_stays_on_the_grid) {
+    const auto forward = [](int p) { return 4000 + p % 1000; };
+    const auto backward = [](int p) { return p % 1000 ? 5000 - p % 1000 : -1; };
+    for (bool padFirst : {true, false}) {
+        Ramp r;
+        r.play(35);   // at 4480
+        uint32_t pos = 4480;
+        const auto wrong = [&](int blocks, auto want) {
+            const std::vector<int> out = r.play(blocks);
+            int n = 0;
+            // The change may wait a block for the last jump to have faded.
+            for (int i = 128 + int(kStutterFade); i < int(out.size()); ++i) {
+                const int p = int(pos) + i;
+                if (p % 1000 >int(kStutterFade)) n += want(p) >= 0 && std::abs(out[size_t(i)] - want(p)) > 1;
+            }
+            pos += uint32_t(blocks) * 128u;
+            return n;
+        };
+        if (padFirst) {
+            r.t.setStutter(1000u << 8);
+            CHECK_EQ(wrong(20, forward), 0);
+            r.t.setReverse(1000u << 8);
+        } else {
+            r.t.setReverse(1000u << 8);   // the mirror: 9000, heard from 4520
+            CHECK_EQ(wrong(2, [](int p) { return 9000 - p; }), 0);
+            r.t.setStutter(1000u << 8);
+        }
+        CHECK_EQ(wrong(40, backward), 0);
+        if (padFirst) {   // Reverse goes first: the piece, forwards again
+            r.t.setReverse(0);
+            CHECK_EQ(wrong(20, forward), 0);
+            r.t.setStutter(0);
+        } else {   // the pad goes first: the loop backwards, where that would be
+            r.t.setStutter(0);
+            CHECK_EQ(wrong(20, [](int p) { return (41000 - p) % 32000; }), 0);
+            r.t.setReverse(0);
+        }
+        CHECK_EQ(wrong(20, [](int p) { return p; }), 0);
+    }
+}
+
+// Reversed for a while, the piece heard (from 5000) and the time it started (7000) are not at
+// the same place of the longer piece: each goes to its own grid.
+TEST(a_longer_reversed_piece_stays_on_the_grid) {
+    Ramp r;
+    r.play(50);   // at 6400: the mirror at 13000
+    r.t.setReverse(1000u << 8);
+    r.play(10);
+    r.t.setStutter(1000u << 8);
+    r.play(10);
+    r.t.setStutter(4000u << 8);
+    const std::vector<int> out = r.play(80);
+    int wrong = 0;
+    for (int i = 128 + int(kStutterFade); i < int(out.size()); ++i) {
+        const int at = (70 * 128 + i) % 4000;
+        if (at > int(kStutterFade)) wrong += std::abs(out[size_t(i)] - (8000 - at)) > 1;
+    }
+    CHECK_EQ(wrong, 0);
+}
+
+// Pieces as short as they get, at twice the speed: the end of one is never far.
+TEST(a_tape_is_let_go_of_at_any_speed) {
+    for (bool back : {false, true}) {
+        Ramp r;
+        r.t.startMix();
+        r.t.setRate(2.0f);
+        r.t.setStutter(kStutterMin);
+        if (back) r.t.setReverse(1000u << 8);
+        r.t.setTape(8000);
+        r.play(20);
+        CHECK(r.t.taped());
+        r.t.setTape(0);
+        r.play(8);
+        CHECK(!r.t.taped());
+    }
+}
+
+// Pads and Reverse at any moment, at any speed, over many passes of the loop.
+TEST(reverse_and_stutter_never_click) {
+    uint32_t seed = 7;
+    const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    for (float rate : {1.0f, 1.0645f, 0.9f, 2.0f}) {
+        std::vector<int16_t> buf(65536 * 2);
+        TransitionLooper t;
+        t.setBuffer(buf.data(), 65536);
+        sineLoop(t, 44000, 100.0f, 0.5f);
+        if (rate != 1.0f) {
+            t.startMix();
+            t.setRate(rate);
+        }
+        std::vector<float> v;
+        for (int i = 0; i < 1500; ++i) {
+            const uint32_t k = rnd(8);
+            t.setStutter(k > 4 ? 0 : k == 4 ? kStutterMin : (11000u << 8 >> k) + rnd(500));
+            t.setReverse(rnd(2) * (2750u << 8));
+            const std::vector<float> w = play(t, 1 + int(rnd(12)));
+            v.insert(v.end(), w.begin(), w.end());
+        }
+        float jump = 0.0f;
+        for (size_t i = 1; i < v.size(); ++i) jump = std::max(jump, std::fabs(v[i] - v[i - 1]));
+        CHECK(jump < 0.5f * 2.0f * kPi * 100.0f / 44000.0f * rate + 1.0f / float(kStutterFade));
+    }
+}
+
+// Over 8000 frames the speed goes from 1 to 0: 4000 frames of the loop are heard, then nothing.
+TEST(the_tape_slows_to_a_stop_and_slips) {
+    for (bool back : {false, true}) {
+        for (int blocks : {20, 63, 100}) {   // let go on its way, just stopped, and after that
+            Ramp r, ref;
+            r.play(80);
+            ref.play(80);
+            int from = 80 * 128;
+            if (back) {
+                r.t.setReverse(1000u << 8);
+                r.play(4);
+                ref.play(4);
+                from = 20000 - 84 * 128;
+            }
+            r.t.setTape(8000);
+            const std::vector<int> out = r.play(blocks);
+            ref.play(blocks);
+            CHECK(r.t.taped());
+            int wrong = 0, sound = 0;
+            for (int i = 0; i < int(out.size()); ++i) {
+                const float gone = float(i) - float(i) * float(i) / 16000.0f;
+                if (i < 6300) wrong += std::fabs(float(out[size_t(i)] - from) - (back ? -gone : gone)) > 34.0f;
+                else if (i >= 8064) sound += out[size_t(i)] != -768;   // Ramp: silence
+            }
+            CHECK_EQ(wrong, 0);
+            CHECK_EQ(sound, 0);
+            r.t.setTape(0);
+            r.t.setReverse(0);
+            const std::vector<int> after = r.play(40), want = ref.play(40);
+            CHECK(!r.t.taped());
+            CHECK(std::equal(after.begin() + kStutterFade, after.end(), want.begin() + kStutterFade,
+                             [](int a, int b) { return std::abs(a - b) <= 1; }));
+        }
+    }
+}
+
+// The piece that repeats slows down in place. A pad under a stopped tape waits for its end.
+TEST(the_tape_slows_a_piece_and_what_comes_under_it_waits) {
+    Ramp r;
+    r.play(35);   // at 4480
+    r.t.setStutter(1000u << 8);
+    r.play(20);
+    r.t.setTape(8000);
+    int outside = 0;
+    for (int v : r.play(46)) outside += v < 3990 || v > 5010;   // still at full level
+    CHECK_EQ(outside, 0);
+    r.play(20);
+    r.t.setStutter(2000u << 8);
+    r.t.setReverse(1000u << 8);
+    for (int v : r.play(10)) CHECK_EQ(v, -768);
+    r.t.setTape(0);
+    const std::vector<int> out = r.play(40);   // 131 * 128 = 16768: at 768 of 2000, backwards
+    int wrong = 0;
+    for (int i = 128; i < int(out.size()); ++i) {
+        const int at = (16768 + i) % 2000;
+        if (at > int(kStutterFade)) wrong += std::abs(out[size_t(i)] - (6000 - at)) > 1;
+    }
+    CHECK_EQ(wrong, 0);
+}
+
+// All of them at any moment, at any speed.
+TEST(the_effects_together_never_click) {
+    uint32_t seed = 11;
+    const auto rnd = [&](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    for (float rate : {1.0f, 1.0645f, 0.9f, 2.0f}) {
+        std::vector<int16_t> buf(65536 * 2);
+        TransitionLooper t;
+        t.setBuffer(buf.data(), 65536);
+        sineLoop(t, 44000, 100.0f, 0.5f);
+        if (rate != 1.0f) {
+            t.startMix();
+            t.setRate(rate);
+        }
+        std::vector<float> v;
+        for (int i = 0; i < 2000; ++i) {
+            const uint32_t k = rnd(8);
+            t.setStutter(k > 4 ? 0 : k == 4 ? kStutterMin : (11000u << 8 >> k) + rnd(500));
+            t.setReverse(rnd(2) * (2750u << 8));
+            t.setTape(rnd(3) ? 0 : 2000 + rnd(8000));
+            const std::vector<float> w = play(t, 1 + int(rnd(rnd(4) ? 12 : 60)));
+            v.insert(v.end(), w.begin(), w.end());
+        }
+        float jump = 0.0f;
+        for (size_t i = 1; i < v.size(); ++i) jump = std::max(jump, std::fabs(v[i] - v[i - 1]));
+        // As above, and the tape's own fade.
+        CHECK(jump < 0.5f * 2.0f * kPi * 100.0f / 44000.0f * rate + 1.0f / float(kStutterFade) + 0.0025f);
+    }
+}
+
+TEST(a_new_loop_starts_forwards_at_full_speed) {
+    Ramp r;
+    r.t.setReverse(1000u << 8);
+    r.t.setTape(8000);
+    r.play(100);
+    r.t.fadeOut();
+    r.play(1);
+    r.t.setReverse(1000u << 8);   // pressed as the loop ends
+    r.t.setTape(8000);
+    r.t.setRecording(true);
+    uint32_t k = 0;
+    feed(r.t, k, 32768);
+    CHECK(r.t.freeze(32000));
+    CHECK_EQ(r.play(100)[12000], 12000);
+}
+
 TEST(the_level_follows_the_loop_across_the_end_of_the_ring) {
     std::vector<int16_t> buf(kCap * 2);
     TransitionLooper t;

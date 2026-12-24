@@ -235,6 +235,11 @@ work from then on (the other screens come back once the project is there):
 - Hold a pad to repeat a piece of the loop, on the beat: 1/2, 1/4, 1/8, 1/16, 1/32, 1/64
   from left to right (blocks of 2 x 2 pads), the same as triplets in the two lower rows.
   Released, the loop goes on where it would be without the repeat.
+- Hold Reverse (F3) to play the loop backwards, in time with the steps. With a pad held
+  too, its piece repeats backwards. Released, the loop goes on where it would be.
+- Hold Tape Stop (F4) to slow what plays down to a stop, over half a bar. Released, the
+  loop is back at full speed where it would be. A pad or Reverse changed under it is
+  heard from then on.
 - With the crossfader at B (100 %), the loop ends when it next starts over.
 - Drop B (F8, or Play while B waits): the loop ends when it next starts over and B
   plays at full level from there.
