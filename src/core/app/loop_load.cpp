@@ -8,8 +8,9 @@
 //   Loading   the job runs (Loop Mix: on its own screen, without the popup)
 //   Dropping  the new project starts where the loop next wraps (no MIDI
 //             Start): its Song when the old one played its Song
-//   Holding   the Open failed: the loop plays until another Loop Load, Open,
-//             Play or Stop
+//   Holding   the Open failed, or waits for an answer (changes made since it was
+//             asked for): the loop plays until another Loop Load, Open, Play or
+//             Stop
 //
 // "Loop Mix" waits for the player instead of Dropping:
 //   Ready     the loop glides to the new project's tempo (pitch included) and
@@ -33,6 +34,7 @@
 #include "model/project.h"
 #include "sdram_bss.h"
 #include "sequencer/seq_tables.h"
+#include "ui/screens.h"
 
 namespace ot {
 
@@ -45,16 +47,35 @@ constexpr float kGlideSteps = 16.0f;   // from one tempo to the other
 constexpr uint32_t kTapeSteps = 8;   // until the tape has stopped
 }  // namespace
 
+const char* App::loopLoadRefusal() const {
+    if (!loopBuffer_) return "Loop Load buffer is off (Config > General)";
+    if (cfg.clockIn != 0) return "Loop Load needs the internal clock";
+    if (rendering_ || sampleBankLent) return "Loop Load is not possible now";
+    switch (loopState_) {
+        case LoopLoad::Holding: return nullptr;
+        case LoopLoad::Off:
+        case LoopLoad::Armed:
+        case LoopLoad::Frozen: break;
+        default: return "Wait for the end of the loop";
+    }
+    if (!seq.isPlaying()) return "Loop Load needs a playing pattern";
+    if (!loopSteps(uint32_t(seq.patternSteps()), seq.effectiveTempo(), looper.maxLoopFrames()))
+        return "This pattern is too long to loop";
+    return nullptr;
+}
+
+bool App::loopLoadAsked(const char* folder, const char* name, bool mix) const {
+    const LoopLoad state = loopState_;
+    return (state == LoopLoad::Armed || state == LoopLoad::Frozen) && mix == loopMix_ &&
+           !std::strcmp(folder ? folder : "", g_loopFolder) && !std::strcmp(name, g_loopName);
+}
+
 bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, void* ctx, bool mix) {
-    if (!loopBuffer_ || cfg.clockIn != 0 || rendering_ || sampleBankLent) return false;
+    if (loopLoadRefusal()) return false;
     if (!name || !name[0] || std::strlen(name) > mt::kNameMax) return false;
     if (folder && std::strlen(folder) > mt::kFolderMax) return false;
-    const bool holding = loopState_ == LoopLoad::Holding;
-    if (!holding && (loopState_ != LoopLoad::Off || !seq.isPlaying())) return false;
     // The memory check alone passes for a folder that is not there.
     if (!projectExists(folder && folder[0] ? folder : "Projects", name) || !projectFitsMemory(*this, folder, name))
-        return false;
-    if (!holding && !loopSteps(uint32_t(pattern().tracks[0].lastStep) + 1u, seq.effectiveTempo(), looper.maxLoopFrames()))
         return false;
     std::snprintf(g_loopFolder, sizeof(g_loopFolder), "%s", folder ? folder : "");
     std::snprintf(g_loopName, sizeof(g_loopName), "%s", name);
@@ -63,9 +84,11 @@ bool App::startLoopLoad(const char* folder, const char* name, JobDoneFn done, vo
     loopMix_ = mix;
     loopDrop_ = false;
     loopBlend_ = true;   // until the new tempo is known
-    if (holding) {
+    loopUnsaved_ = unsaved_;
+    // Armed or just frozen: only the main loop reads what was asked for.
+    if (loopState_ == LoopLoad::Holding) {
         openBehindLoop();
-    } else {
+    } else if (loopState_ == LoopLoad::Off) {
         loopBpm_ = seq.effectiveTempo();
         loopState_ = LoopLoad::Armed;
     }
@@ -114,6 +137,20 @@ void App::setLoopTape(bool on) { looper.setTape(on ? kTapeSteps * (loopStep() >>
 const char* App::loopProjectName() const { return g_loopFrom; }
 const char* App::loopNextName() const { return g_loopName; }
 
+// Changes made while it was armed: the question any Open asks, over the loop. Its
+// answer opens the project through startLoopLoad(); Cancel leaves the loop, and Play
+// the old project.
+void App::askBehindLoop() {
+    std::snprintf(g_loopFrom, sizeof(g_loopFrom), "%s", project.name);
+    seq.holdTransport(true);   // the MIDI slaves keep running
+    seq.stop();
+    seq.holdTransport(false);
+    loopStops_ = seq.stopCount();
+    loopState_ = LoopLoad::Holding;
+    ui.switchTo(kModFile);
+    static_cast<FileScreen*>(ui.screen(kModFile))->askThenLoopLoad(g_loopFolder, g_loopName, loopMix_);
+}
+
 void App::openBehindLoop() {
     if (loopState_ == LoopLoad::Frozen) std::snprintf(g_loopFrom, sizeof(g_loopFrom), "%s", project.name);
     loopState_ = LoopLoad::Loading;
@@ -156,6 +193,7 @@ void App::serviceLoopLoad() {
         case LoopLoad::Frozen:
             // A Stop since the freeze wins over the Open.
             if (!seq.isPlaying() || seq.stopCount() != loopStops_) cancelLoopLoad();
+            else if (unsaved_ && !loopUnsaved_) askBehindLoop();
             else openBehindLoop();
             break;
         case LoopLoad::Holding:
@@ -259,17 +297,21 @@ void App::loopLoadDrop() {
     }
 }
 
-// endedSteps: length of the pattern that ended before this block, else 0.
-void App::loopLoadBlock(bool playing, uint32_t endedSteps) {
+// endedSteps, endedFrames: the pattern pass that ended before this block, else 0.
+void App::loopLoadBlock(bool playing, uint32_t endedSteps, uint32_t endedFrames) {
     if (loopState_ == LoopLoad::Armed) {
         if (!playing) {
             loopState_ = LoopLoad::Off;
             return;
         }
         // The tempo the pattern ended on: its successor may set another.
-        const float bpm = loopBpm_;
+        float bpm = loopBpm_;
         loopBpm_ = seq.effectiveTempo();
         if (!endedSteps || looper.recorded() <= kLoopGuardFrames) return;
+        // The tempo gives the length to the frame, the blocks counted only to a
+        // block at each end. Further apart, the tempo changed on the way: its average.
+        if (std::fabs(float(endedSteps) * loopStepFrames(bpm) - float(endedFrames)) > 2.0f * float(audio::kBlock))
+            bpm = float(endedSteps) * loopStepFrames(1.0f) / float(endedFrames);
         const uint32_t have = looper.recorded() - kLoopGuardFrames;
         const uint32_t max = have < looper.maxLoopFrames() ? have : looper.maxLoopFrames();
         const uint32_t steps = loopSteps(endedSteps, bpm, max);

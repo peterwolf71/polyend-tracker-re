@@ -551,13 +551,17 @@ public:
     // Background jobs (spec 05 appendix E3): false = not started. `done`
     // runs from loop() once the job has finished.
     using JobDoneFn = void (*)(void* ctx, bool ok);
-    // [I] Loop Load (app/loop_load.cpp). False: not possible now (option off,
-    // external clock, pattern stopped, project too big). mix: Loop Mix, the new
-    // project waits for the crossfader or dropLoop().
+    // [I] Loop Load (app/loop_load.cpp). False: not possible now (loopLoadRefusal(),
+    // or no such project, or too big). Until the loop starts another call replaces
+    // the project. mix: Loop Mix, the new project waits for the crossfader or
+    // dropLoop().
     enum class LoopLoad : uint8_t { Off, Armed, Frozen, Loading, Dropping, Holding, Ready, Mixing };
     bool startLoopLoad(const char* folder, const char* name, JobDoneFn done = nullptr, void* ctx = nullptr,
                        bool mix = false);
     void cancelLoopLoad();
+    const char* loopLoadRefusal() const;   // for the user; nullptr: possible
+    // Asked for this one, and the loop has not started yet.
+    bool loopLoadAsked(const char* folder, const char* name, bool mix) const;
     LoopLoad loopLoadState() const { return loopState_; }
     // Loop Mix is on: its screen has the crossfader (ui/screen_loop_mix.cpp).
     bool loopMixing() const {
@@ -841,6 +845,7 @@ private:
     float loopRate_ = 0.0f;   // new tempo / loopBpm_, as last seen in Ready
     bool loopSong_ = false;   // the loop comes from Song mode
     bool loopMix_ = false;    // asked for as Loop Mix
+    bool loopUnsaved_ = false;   // there were unsaved changes when it was asked for
     bool loopBlend_ = false;
     volatile bool loopKeep_ = false;   // Keep BPM
     uint32_t tempoGlide_ = 0;          // blocks left until the new project is at its own tempo
@@ -852,7 +857,8 @@ private:
     static void loopLoadOpened(void* ctx, bool ok);
     void serviceLoopLoad();
     void loopLoadDrop();
-    void loopLoadBlock(bool playing, uint32_t endedSteps);
+    void loopLoadBlock(bool playing, uint32_t endedSteps, uint32_t endedFrames);
+    void askBehindLoop();
     void startBehindLoop();
     void followTempo();
     void releaseTempo();
@@ -971,6 +977,9 @@ private:
     // [I] Resample bar tracking (audio context, App::preBlock).
     bool resampleWasPlaying_ = false;
     int32_t resampleLastStep_ = 0;
+    // [I] Loop Load: the pattern pass that plays, its first and last step so far.
+    int32_t passStart_ = 0, passLast_ = 0;
+    uint32_t passFrames_ = 0;
     void finishResample();
     void reportResample(uint8_t outcome, int slot);
     void placeResample(int slot, uint32_t bars, const uint16_t* sliceSteps, int slices);

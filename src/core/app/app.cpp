@@ -211,13 +211,27 @@ void App::preBlock(float seconds) {
         }
         // [I] Loop Load freezes where the pattern starts over, so the loop ends
         // with its last step and the next project follows the whole of it.
-        // The length is the ended pattern's: a Song may be on another by now.
-        const int32_t ended = playing && resampleWasPlaying_ && st < resampleLastStep_ ? resampleLastStep_ + 1 : 0;
+        // The pattern's own position: track 1 may have its own length or play
+        // mode. The length is the ended pass's: a Song may be on another
+        // pattern by now.
+        int32_t at = seq.patternPosition();
+        if (playing && resampleWasPlaying_ && seq.microStep(0) <= 1) at = passLast_;
+        uint32_t endedSteps = 0, endedFrames = 0;
+        if (!playing || !resampleWasPlaying_ || at < passLast_) {
+            if (playing && resampleWasPlaying_) {
+                endedSteps = uint32_t(passLast_ - passStart_ + 1);
+                endedFrames = passFrames_;
+            }
+            passStart_ = at;
+            passFrames_ = 0;
+        }
+        passLast_ = at;
+        passFrames_ += audio::kBlock;
         // [I] Loop Load records only while playing, and not while Games has
         // borrowed the sample memory the ring lives in. Nor while the tempo
         // glides after Keep BPM: a loop needs one tempo.
         looper.setRecording(playing && !sampleBankLent && seq.tempoScale() == 1.0f);
-        loopLoadBlock(playing, uint32_t(ended));
+        loopLoadBlock(playing, endedSteps, endedFrames);
         resampleWasPlaying_ = playing;
         resampleLastStep_ = st;
         if (resampler.busy()) {

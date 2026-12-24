@@ -207,6 +207,7 @@ public:
     // length (selection / global length override included), never at a
     // per-track length or play mode (docs/M1_PLAN.md §3).
     int patternPosition() const { return masterPos_; }
+    int patternSteps() const { return baseLastIndex() - loopStart() + 1; }   // of one pass
     int songPosition() const { return songPos_; }
     uint8_t currentPatternNumber() const { return curPatternNum_; }
     int queuedPattern() const { return queueActive_ ? queued_ : 0; }

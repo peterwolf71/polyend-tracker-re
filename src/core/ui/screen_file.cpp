@@ -507,14 +507,25 @@ void FileScreen::doNew() {
     ui_.notify("New project");
 }
 
+void FileScreen::askThenLoopLoad(const char* folder, const char* name, bool mix) {
+    g_app = &app_;
+    std::snprintf(g_openFolder, sizeof(g_openFolder), "%s", folder);
+    std::snprintf(g_openName, sizeof(g_openName), "%s", name);
+    g_openKind = 2;
+    g_openLoop = mix ? 2 : 1;
+    askSaveThen(g_openKind);
+}
+
 void FileScreen::doOpenSelected() {
     // spec 05 appendix E3 OPEN: op 9 runs in the background with the
     // progress popup; openDone() switches to the Pattern editor.
     App& a = app_;
     g_app = &a;
     if (g_openLoop) {   // [I] Loop Load
-        if (a.startLoopLoad(g_openFolder, g_openName, openDone, this, g_openLoop == 2)) ui_.notify("Loop Load armed");
-        else ui_.notify("Loop Load needs a playing pattern");
+        const char* no = a.loopLoadRefusal();   // also here: the music may have stopped at the question
+        if (!no && !a.startLoopLoad(g_openFolder, g_openName, openDone, this, g_openLoop == 2)) no = "Cannot open project";
+        if (no) ui_.notify(no, 4000);
+        else if (a.loopLoadState() == App::LoopLoad::Armed) ui_.notify(g_openLoop == 2 ? "Loop Mix armed" : "Loop Load armed");
         return;
     }
     a.cancelLoopLoad();
@@ -602,6 +613,17 @@ void FileScreen::openAction() {
         if (!recentPath(a, g_openRecent, g_openFolder, sizeof(g_openFolder), g_openName, sizeof(g_openName)))
             return;
         g_openKind = 3;
+    }
+    if (g_openLoop) {   // [I] the same again: not after all
+        if (a.loopLoadAsked(g_openFolder, g_openName, g_openLoop == 2)) {
+            a.cancelLoopLoad();
+            ui_.notify("Loop Load cancelled");
+            return;
+        }
+        if (const char* no = a.loopLoadRefusal()) {
+            ui_.notify(no, 4000);
+            return;
+        }
     }
     // spec 02 §1.1 / §8.2: sample-memory pre-check before opening. [I] Before
     // the question too: no pattern is stopped for a project that cannot open.

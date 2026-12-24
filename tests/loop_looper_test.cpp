@@ -200,12 +200,35 @@ TEST(the_mix_starts_at_the_level_of_the_crossfader) {
     TransitionLooper t;
     t.setBuffer(buf.data(), 65536);
     sineLoop(t, 44000, 100.0f, 0.0f);
-    const std::vector<float> before = play(t, 1, 0.5f);
-    CHECK(std::fabs(before[64]) < 0.001f);   // the loop replaces the mix
+    const std::vector<float> before = play(t, 2, 0.5f);
+    CHECK(std::fabs(before[128 + 64]) < 0.001f);   // the loop replaces the mix
     t.setFader(0.5f);
     t.startMix();
     const std::vector<float> v = play(t, 1, 0.5f);
     CHECK(std::fabs(v[0] - 0.3536f) < 0.002f);
+}
+
+// A tone that sounds on over the pattern's end, half a cycle away from the loop's start.
+TEST(the_loop_fades_in_from_the_mix) {
+    std::vector<int16_t> buf(65536 * 2);
+    TransitionLooper t;
+    t.setBuffer(buf.data(), 65536);
+    t.setRecording(true);
+    const auto tone = [](int k) { return 0.5f * std::sin(2.0f * kPi * float(k) / 400.0f); };
+    int k = 0;
+    float l[128], r[128], last = 0.0f, jump = 0.0f;
+    const auto block = [&] {
+        for (int i = 0; i < 128; ++i, ++k) l[i] = r[i] = tone(k);
+        t.loopBlock(l, r, 128);
+    };
+    for (int b = 0; b < 100; ++b) block();
+    last = l[127];
+    CHECK(t.freeze(8200));   // 20.5 cycles
+    for (int b = 0; b < 3; ++b) {
+        block();
+        for (float v : l) jump = std::max(jump, std::fabs(v - last)), last = v;
+    }
+    CHECK(jump < 0.03f);   // 0.0079 is the tone's own slope
 }
 
 namespace {
@@ -330,7 +353,7 @@ TEST(a_stutter_repeats_a_piece_on_the_grid_and_slips) {
     const std::vector<int> after = r.play(40);
     out.insert(out.end(), after.begin(), after.end());
     int wrong = 0, repeats = 0;
-    for (int f = 0; f < int(out.size()); ++f) {
+    for (int f = 128; f < int(out.size()); ++f) {   // the first block fades in from the mix
         const bool on = f >= 40 * 128 && f < 180 * 128;
         const int since = on ? (f - 4000) % 4000 : f - 180 * 128;   // frames since the last jump
         if ((on && f >= 8000 && since < int(kStutterFade)) || (!on && since >= 0 && since < int(kStutterFade))) continue;

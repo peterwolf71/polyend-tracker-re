@@ -84,6 +84,7 @@ bool TransitionLooper::freeze(uint32_t frames) {
     start_ = (write_ + cap_ - frames) % cap_;
     faderTo_ = filterTo_ = 0.0f;   // a turn may have come in as the last loop ended
     stutReq_ = revReq_ = tapeReq_ = 0;
+    enter_ = true;
     len_ = frames;
     return true;
 }
@@ -115,7 +116,7 @@ void TransitionLooper::release() {
     stutReq_ = revReq_ = tapeReq_ = ghostLeft_ = 0;
     head_ = Head();
     taped_ = false;
-    recording_ = fade_ = mixing_ = onBlocks_ = align_ = false;
+    recording_ = fade_ = mixing_ = enter_ = onBlocks_ = align_ = false;
 }
 
 void TransitionLooper::glideTo(float rate, uint32_t blocks) {
@@ -166,14 +167,23 @@ bool TransitionLooper::loopBlock(float* l, float* r, uint32_t n) {
     }
     stepRate();
     float bufL[audio::kBlock], bufR[audio::kBlock];
-    const bool alone = !mixing_ && !fade_;   // the loop takes the place of the mix
+    const bool blend = mixing_ || fade_, enter = enter_ && !blend;
+    const bool alone = !blend && !enter;   // the loop takes the place of the mix
+    enter_ = false;
     float* const a = alone ? l : bufL;
     float* const b = alone ? r : bufR;
     const bool plain = !stutReq_ && !revReq_ && !tapeReq_ && !head_.len && !head_.back && !taped_ && !ghostLeft_;
-    if (alone && !onBlocks_ && plain) read(a, b, n);
+    if (!blend && !onBlocks_ && plain) read(a, b, n);
     else play(a, b, n);
     applyFilter(a, b, n);
-    if (!alone) mix(l, r, a, b, n);
+    if (blend) mix(l, r, a, b, n);
+    if (enter) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const float g = float(i + 1u) / float(n);
+            l[i] += (a[i] - l[i]) * g;
+            r[i] += (b[i] - r[i]) * g;
+        }
+    }
     return true;
 }
 

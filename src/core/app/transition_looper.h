@@ -56,7 +56,8 @@ public:
     // Longest loop freeze() accepts in this buffer.
     uint32_t maxLoopFrames() const { return cap_ > kLoopGuardFrames ? cap_ - kLoopGuardFrames : 0; }
     // The last `frames` recorded become the loop; recording stops. False when
-    // less than that (plus the guard) has been recorded.
+    // less than that (plus the guard) has been recorded. The next block fades from
+    // the mix, which goes on in it, into the loop.
     bool freeze(uint32_t frames);
     bool frozen() const { return len_ != 0 && !fade_; }
     uint32_t loopFrames() const { return len_; }
@@ -182,6 +183,7 @@ private:
     bool recording_ = false;
     volatile bool fade_ = false;
     bool mixing_ = false;
+    bool enter_ = false;      // the loop's first block
     bool onBlocks_ = false;   // glideTo(): loop point on a block boundary
     bool align_ = false;      // ... to work out for the rest of this pass
 };

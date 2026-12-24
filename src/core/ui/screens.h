@@ -528,6 +528,8 @@ public:
 
     void doNew();
     void doOpenSelected();
+    // [I] Loop Load: "Save the changes?", then that project.
+    void askThenLoopLoad(const char* folder, const char* name, bool mix);
     void list();
     const char* browserPath() const;   // the Open / Save browser's folder
 

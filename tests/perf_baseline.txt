@@ -64,6 +64,10 @@
 # accesses the bench prints are counted by OT_SDRAM_ACCESS in gather() and in the history
 # write of export_resampler.cpp. The song-5-like line exports.s5 (7 of 28 channels silent,
 # 10 of the other 21 with L == R) is informational and not in this file.
+# looprec / loopplay / loopmix / loopfilt / loopstut / looprev / looptape (Loop Load,
+# app/transition_looper.h): 8 voices while the master is recorded, under the loop, mixed
+# with it, then with the filter, a stutter, Reverse and Tape Stop added one by one.
+# Recorded with GCC 14.2.Rel1; only with Config > General > Loop Load buffer on.
 idle     11112
 idle2    11470
 play8    145418
@@ -89,3 +93,10 @@ wtfmworst 30214
 mixwtfm  299814
 exportm  91866
 exports  479627
+looprec  138334
+loopplay 140102
+loopmix  150392
+loopfilt 156450
+loopstut 157424
+looprev  158414
+looptape 162188

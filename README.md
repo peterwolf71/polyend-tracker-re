@@ -217,6 +217,11 @@ plays, pick the next project in File > Open and press Loop Load (F6).
   keeps running; no MIDI Stop or Start is sent.
 - Right after Play, the loop needs a whole pattern recorded first, so it takes
   a second pass.
+- Until the loop starts, F5 or F6 on another project replaces the choice, and the same
+  key on the same project cancels it. Stop does too.
+- Changes made after the key was pressed are not lost: once the loop plays, the Tracker
+  asks whether to save them, as for any Open. Cancel there leaves the loop playing; Play
+  goes back to the old project.
 - If the project fails to open, the loop keeps playing until Play, Stop, New or
   another Open.
 - File > Open shows what the project under the cursor needs and what is available.
