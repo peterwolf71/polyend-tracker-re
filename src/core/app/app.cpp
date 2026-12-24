@@ -1213,7 +1213,7 @@ void App::applyStreamOption() {
     const size_t region = want ? audio::kStreamRegionSamples : 0;
     // [I] Loop Load: the loop sits between the bank and the rings, so a project
     // load clearing the bank leaves it alone.
-    const size_t loop = loopBufferCarve(region);
+    const size_t loop = loopBufferCarve(region, cfg.loopLoad != 0);
     int16_t* const loopAt = loop ? mem_.sampleBank + (cap - region - loop) : nullptr;
     if (loopAt != loopBuffer_) {
         cancelLoopLoad();
@@ -1233,9 +1233,9 @@ void App::applyStreamOption() {
     stream_.on = want;
 }
 
-size_t App::loopBufferCarve(size_t region) const {
+size_t App::loopBufferCarve(size_t region, bool on) const {
     const size_t cap = mem_.sampleBankSamples;
-    return cfg.loopLoad && cap >= region + 2u * kLoopBufferSamples ? kLoopBufferSamples : 0;
+    return on && cap >= region + 2u * kLoopBufferSamples ? kLoopBufferSamples : 0;
 }
 
 void App::streamUnbindAll() {

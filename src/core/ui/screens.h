@@ -8,6 +8,7 @@
 #include "app/pattern_ops.h"
 #include "app/perf_presets.h"
 #include "app/project_browser.h"
+#include "app/project_io.h"
 #include "model/synth_patch.h"
 #include "ui/loader_list.h"
 #include "ui/ui.h"
@@ -532,6 +533,7 @@ public:
 
     // Project cover preview (spec 05 appendix E1.6, spec 13 §I.3): 0 idle,
     // 1 waiting for the 2 s hold, 2 loaded (drawn), 3 no/invalid image.
+    // [I] None for a project that does not fit: its figures stay readable.
     int coverState = 0;
     uint16_t coverW = 0, coverH = 0;
 
@@ -549,6 +551,11 @@ private:
     int recentCount_ = 0;
     char coverKey_[300] = {};       // "<folder>/<project>" the cover timer runs for
     uint32_t coverAt_ = 0;
+    int coverFocus_ = 0;            // [I] the list it is in: the same project may be in both
+    // [I] Open browser: memory figures of the project the cursor rests on.
+    ProjectFit fit_;
+    bool fitKnown_ = false;
+    void drawFit(Gfx& g) const;
 };
 
 // ---------------------------------------------------------------------------

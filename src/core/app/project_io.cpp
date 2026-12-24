@@ -484,6 +484,14 @@ uint64_t scanSampleBytes(const SlotScan& s) {
     return sum;
 }
 
+// Sample memory applyStreamOption() leaves for a project with these settings.
+uint64_t bankBytesWith(const App& a, bool stream, bool loop) {
+    const size_t bank = a.mem().sampleBankSamples;
+    const size_t region = stream && a.hal().streamReader && bank >= 2u * audio::kStreamRegionSamples
+                              ? audio::kStreamRegionSamples : 0u;
+    return uint64_t(bank - region - a.loopBufferCarve(region, loop)) * sizeof(int16_t);
+}
+
 // Open pre-check (startOpenProject and the File screen's projectFitsMemory):
 // the sample payloads fit the bank, or, with Stream from card on, they fit
 // with the long samples streamed (their heads are counted, not the payloads).
@@ -3076,14 +3084,34 @@ bool projectFitsMemory(App& a, const char* folder, const char* name) {
     return scanFitsMemory(a, scanForMemory(a, dir));
 }
 
+ProjectFit projectFit(App& a, const char* dir) {
+    const SlotScan& s = scanForMemory(a, dir);
+    const auto streamed = [&s](uint8_t mode, uint8_t threshold) {
+        return streamProjectedBytes(s.ptiPayload, s.hasPti, kSampleInstrumentCount, StreamMode(mode),
+                                    kStreamThresholdSec[threshold & 3]);
+    };
+    const bool reader = a.hal().streamReader != nullptr, loop = a.cfg.loopLoad != 0;
+    ProjectFit f;
+    f.samples = f.needed = scanSampleBytes(s);
+    f.room = a.bank.capacityBytes();
+    f.fits = scanFitsMemory(a, s);
+    if (f.samples > f.room && a.cfg.streamMode != 0 && reader)
+        f.needed = streamed(a.cfg.streamMode, a.cfg.streamThreshold);
+    if (f.fits) return f;
+    const uint64_t least = reader ? streamed(uint8_t(StreamMode::Auto), 0) : f.samples;
+    if (reader && least <= bankBytesWith(a, true, loop)) f.fix |= ProjectFit::kStream;
+    if (loop && f.needed <= bankBytesWith(a, a.cfg.streamMode != 0, false)) f.fix |= ProjectFit::kLoopOff;
+    if (!f.fix && loop && reader && least <= bankBytesWith(a, true, false)) f.fix = ProjectFit::kBoth;
+    return f;
+}
+
 bool workspaceFitsMemory(App& a) {
     SlotScan& s = g_memScan;
     scanSlots(a.fs(), kWorkspace, s, true);   // the Workspace names its files instrument_NN.pti
     markerPayloads(a.fs(), s);
     const uint32_t bank = a.mem().sampleBankSamples;
     const bool on = a.cfg.streamMode != 0 && a.hal().streamReader && bank >= 2u * audio::kStreamRegionSamples;
-    const size_t region = on ? audio::kStreamRegionSamples : 0u;
-    const uint64_t cap = uint64_t(bank - region - a.loopBufferCarve(region)) * sizeof(int16_t);
+    const uint64_t cap = bankBytesWith(a, on, a.cfg.loopLoad != 0);
     if (scanSampleBytes(s) <= cap) return true;
     return on && streamProjectedBytes(s.ptiPayload, s.hasPti, kSampleInstrumentCount, StreamMode(a.cfg.streamMode),
                                       kStreamThresholdSec[a.cfg.streamThreshold & 3]) <= cap;

@@ -358,8 +358,8 @@ public:
     void applyStreamOption();
     bool streamingOn() const { return stream_.on; }
     // [I] Loop Load: samples held for the loop when `region` samples are
-    // already taken by the stream rings; 0 when off or the pool is too small.
-    size_t loopBufferCarve(size_t region) const;
+    // already taken by the stream rings; 0 when not on or the pool is too small.
+    size_t loopBufferCarve(size_t region, bool on) const;
     int16_t* loopBuffer() const { return loopBuffer_; }   // nullptr: none
     TransitionLooper looper;
     bool streamed(int slot) const {

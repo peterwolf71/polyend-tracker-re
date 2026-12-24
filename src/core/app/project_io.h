@@ -163,6 +163,17 @@ inline bool saveProjectAs(App& a, const char* folder, const char* name) { return
 uint64_t projectSampleBytes(App& a, const char* dir);
 // True when that sum fits the sample bank (0xB40000 bytes on the device).
 bool projectFitsMemory(App& a, const char* folder, const char* name);
+// [I] The same check with its figures, for the Open browser (reads the sizes
+// in the project's folders `dir`), and the settings that would make it fit.
+struct ProjectFit {
+    enum : uint8_t { kStream = 1, kLoopOff = 2, kBoth = 4 };
+    uint64_t samples = 0;   // bytes of sample data
+    uint64_t needed = 0;    // of these, held in memory (Stream from card)
+    uint64_t room = 0;
+    bool fits = true;
+    uint8_t fix = 0;   // enough on their own: Stream from card Auto from 5 s, Loop Load buffer Off
+};
+ProjectFit projectFit(App& a, const char* dir);
 // SD streaming: the Workspace fits the sample memory under the current
 // Config stream settings (Config refuses a change that would drop samples at
 // the reload; with streaming off the stream buffers' memory is free too).

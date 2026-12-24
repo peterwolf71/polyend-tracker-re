@@ -219,6 +219,8 @@ plays, pick the next project in File > Open and press Loop Load (F6).
   a second pass.
 - If the project fails to open, the loop keeps playing until Play, Stop, New or
   another Open.
+- File > Open shows what the project under the cursor needs and what is available.
+  One that does not fit is greyed out, with the settings that would make it fit.
 
 **Loop Mix** (F5 in the same browser) lets the two projects play together. The
 new project opens behind the loop and waits, on a screen with a crossfader. The

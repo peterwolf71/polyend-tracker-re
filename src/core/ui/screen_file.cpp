@@ -19,6 +19,18 @@ namespace ot {
 namespace {
 int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
+// [I] The cursor rests this long on a project before its folders are read for
+// the memory figures: scrolling reads nothing while a pattern plays.
+constexpr uint32_t kFitRestMs = 300;
+
+// [I] Why Open is refused, with the setting that helps (64 characters at most).
+const char* fitNotice(const ProjectFit& f) {
+    if (f.fix & ProjectFit::kStream) return "Too big: set Stream from card Auto, Stream threshold 5 s";
+    if (f.fix & ProjectFit::kLoopOff) return "Too big: set Loop Load buffer Off";
+    if (f.fix & ProjectFit::kBoth) return "Too big: Stream from card Auto 5 s and Loop Load buffer Off";
+    return "Too big for the sample memory";
+}
+
 // Browser of the Open (state 1) and Save (state 3) pages; its names live in
 // FileScreen::entries (spec 05 appendix E1.2).
 OT_SDRAM_BSS SdramLazy<ProjectBrowser> g_browserMem;   // SDRAM on the device (CPU round 3)
@@ -273,6 +285,7 @@ void FileScreen::start(int opt) {
     } else {
         state = 0;
     }
+    fitKnown_ = false;   // a setting may have changed
     refreshBar();
 }
 
@@ -285,19 +298,38 @@ const char* FileScreen::browserPath() const { return projBrowser().path(); }
 // display list. SPEC GAP: only projects of the SD list (focused) get a cover;
 // the preview position is OpenTracker's (right of the SD list).
 void FileScreen::update(uint32_t now) {
+    if (ui_.progressOpen()) return;   // [I] a project loads: the card is busy
     char key[sizeof(coverKey_)] = {};
-    const bool browser = (state == 1 || state == 3) && focus == 0 && !ui_.kb.isOpen() && !ui_.askOpen();
-    if (browser && projBrowser().isProject(cursor)) projBrowser().entryPath(cursor, key, int(sizeof(key)));
-    if (std::strcmp(key, coverKey_) != 0) {
+    const bool browser = (state == 1 || state == 3) && !ui_.kb.isOpen() && !ui_.askOpen();
+    if (browser && focus == 0 && projBrowser().isProject(cursor)) {
+        projBrowser().entryPath(cursor, key, int(sizeof(key)));
+    } else if (browser && state == 1 && focus == 1 && cursor < recentCount_) {   // [I] figures only, no cover
+        const char* p = recentsBuffer().paths[cursor];   // as list() left it
+        if (std::strlen(p) < sizeof(key)) std::snprintf(key, sizeof(key), "%s", p);
+    }
+    if (std::strcmp(key, coverKey_) != 0 || focus != coverFocus_) {
+        coverFocus_ = focus;
         if (coverState == 2) ui_.dirty();
         std::snprintf(coverKey_, sizeof(coverKey_), "%s", key);
-        coverState = key[0] ? 1 : 0;
+        coverState = key[0] && focus == 0 ? 1 : 0;
         coverAt_ = now;
         coverW = coverH = 0;
+        if (fitKnown_) {
+            fitKnown_ = false;
+            refreshBar();
+            ui_.dirty();
+        }
         return;
+    }
+    if (!fitKnown_ && state == 1 && key[0] && now - coverAt_ > kFitRestMs) {   // [I]
+        fit_ = projectFit(app_, key);
+        fitKnown_ = true;
+        refreshBar();
+        ui_.dirty();
     }
     if (coverState != 1 || now - coverAt_ <= 2000) return;
     coverState = 3;
+    if (fitKnown_ && !fit_.fits) return;
     IDisplay* d = app_.hal().display;
     if (!d) return;
     char base[sizeof(coverKey_) + 8];
@@ -349,7 +381,7 @@ void FileScreen::refreshBar() {
         b.set(3, "New Folder", nullptr, sd);
         b.set(6, "Cancel");
         if (state == 1) {
-            const bool can = sd ? projBrowser().isProject(cursor) : recentCount_ > 0;
+            const bool can = (sd ? projBrowser().isProject(cursor) : recentCount_ > 0) && (!fitKnown_ || fit_.fits);
             b.set(7, "Open", nullptr, can);
             if (app_.loopBuffer()) {   // [I]
                 b.set(4, "Loop Mix", nullptr, can);
@@ -561,10 +593,6 @@ void FileScreen::openAction() {
     } else if (recentCount_ <= 0) {
         return;
     }
-    if (a.seq.isPlaying() && !g_openLoop) {
-        askStopThen(1);
-        return;
-    }
     if (focus == 0) {
         std::snprintf(g_openFolder, sizeof(g_openFolder), "%s", projBrowser().path());
         std::snprintf(g_openName, sizeof(g_openName), "%s", entries[cursor]);
@@ -575,9 +603,17 @@ void FileScreen::openAction() {
             return;
         g_openKind = 3;
     }
-    // spec 02 §1.1 / §8.2: sample-memory pre-check before opening.
-    if (!projectFitsMemory(a, g_openFolder, g_openName)) {
-        ui_.notify("Not enough sample memory");
+    // spec 02 §1.1 / §8.2: sample-memory pre-check before opening. [I] Before
+    // the question too: no pattern is stopped for a project that cannot open.
+    char dir[sizeof(g_openFolder) + sizeof(g_openName) + 1];
+    std::snprintf(dir, sizeof(dir), "%s/%s", g_openFolder[0] ? g_openFolder : kProjectsDir, g_openName);
+    const ProjectFit fit = projectFit(a, dir);
+    if (!fit.fits) {
+        ui_.notify(fitNotice(fit), 4000);
+        return;
+    }
+    if (a.seq.isPlaying() && !g_openLoop) {
+        askStopThen(1);
         return;
     }
     if (a.unsavedChanges()) askSaveThen(g_openKind);
@@ -925,7 +961,40 @@ void modItem(void*, int i, char* out, int cap) {
 }
 bool modMarked(void*, int i) { return modIsDir(i) && g_modKinds[i] != kMbUp; }
 int gTop[2] = {0, 0};
+
+void fitRow(Gfx& g, int y, uint32_t c, const char* label, uint64_t bytes) {
+    g.text(611, y, kFont1, c, label, 0);
+    char v[16];
+    const unsigned tenths = unsigned((bytes * 10u + 524288u) >> 20);
+    std::snprintf(v, sizeof(v), "%u.%u MB", tenths / 10u, tenths % 10u);
+    g.text(789, y, kFont1, c, v, IDisplay::kOptRightX);
+}
 }  // namespace
+
+// [I] Third column of the Open browser: what the project needs and has.
+void FileScreen::drawFit(Gfx& g) const {
+    const Theme& th = ui_.th();
+    const uint32_t c = th.slot(slot::kBottomLabel);
+    fitRow(g, 50, c, "Samples", fit_.samples);
+    if (fit_.needed != fit_.samples) fitRow(g, 74, c, "In memory", fit_.needed);
+    fitRow(g, 98, c, "Available", fit_.room);
+    if (fit_.fits) return;
+    g.text(611, 140, kFont1, th.alert, "Too big to open", 0);
+    const char* lines[5];
+    int n = 0;
+    if (!fit_.fix) {
+        lines[n++] = "No setting helps";
+    } else {
+        lines[n++] = "In Config > General:";
+        if (fit_.fix != ProjectFit::kLoopOff) {
+            lines[n++] = "Stream from card Auto";
+            lines[n++] = "Stream threshold 5 s";
+        }
+        if (n == 3 && fit_.fix != ProjectFit::kStream) lines[n++] = fit_.fix == ProjectFit::kBoth ? "and" : "or";
+        if (fit_.fix != ProjectFit::kStream) lines[n++] = "Loop Load buffer Off";
+    }
+    for (int i = 0; i < n; ++i) g.text(611, 172 + 24 * i, kFont1, c, lines[i], 0);
+}
 
 void FileScreen::draw(Gfx& g) {
     App& a = app_;
@@ -1018,6 +1087,7 @@ void FileScreen::draw(Gfx& g) {
         if (focus == l) wg::panelFocus(g, th, x, 297);
     }
     wg::panel(g, th, 601, 30, 198, wg::kPanelH - 1);
+    if (state == 1 && fitKnown_ && coverState != 2) drawFit(g);   // [I]
     // Cover preview (spec 05 appendix E1.6), centred right of the SD list.
     if (coverState == 2 && focus == 0) {
         const int x = 300 + (500 - coverW) / 2;

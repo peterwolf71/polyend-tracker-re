@@ -190,8 +190,10 @@ public:
         files.erase(it);
         return true;
     }
+    std::vector<std::string> listed;   // every listDir() path
     int32_t listDir(const char* path, DirFn fn, void* ctx) override {
         if (refuse()) return -1;
+        listed.push_back(path);
         if (tooLong(path)) return -1;
         std::string p(path);
         if (!p.empty() && !dirs.count(p)) return -1;
