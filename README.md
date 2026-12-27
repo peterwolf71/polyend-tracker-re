@@ -209,6 +209,14 @@ Turn on Config > General > Loop Load buffer (Off by default; it takes 1.5 MB of
 sample memory, and the project reloads when you change it). While a pattern
 plays, pick the next project in File > Open and press Loop Load (F6).
 
+| File > Open, with a pattern playing | A project that does not fit |
+|---|---|
+| ![Open browser with Loop Mix and Loop Load](screenshots/loop-load/open-loop-mix.png) | ![Memory figures of a project that is too big](screenshots/loop-load/open-too-big.png) |
+| **Loop Mix: the crossfader** | **Filter, a pad repeating 1/8, Reverse** |
+| ![Loop Mix, both projects playing](screenshots/loop-load/loop-mix.png) | ![Loop Mix with the effects on the loop](screenshots/loop-load/loop-mix-effects.png) |
+
+(From the simulator, which runs the firmware's own screens.)
+
 - When the pattern ends, its last pass becomes a loop (audio, not notes) and
   plays instead of the engine. In a Song that is the pattern that just played. A
   pattern longer than about 8.9 s loops its last half, quarter, ...
@@ -244,6 +252,9 @@ work from then on (the other screens come back once the project is there):
 - Hold a pad to repeat a piece of the loop, on the beat: 1/2, 1/4, 1/8, 1/16, 1/32, 1/64
   from left to right (blocks of 2 x 2 pads), the same as triplets in the two lower rows.
   Released, the loop goes on where it would be without the repeat.
+
+  ![Pads on the Loop Mix screen: 1/2 to 1/64 from left to right, triplets below, 1/8 held](screenshots/loop-load/stutter-pads.png)
+
 - Hold Reverse (F3) to play the loop backwards, in time with the steps. With a pad held
   too, its piece repeats backwards. Released, the loop goes on where it would be.
 - Hold Tape Stop (F4) to slow what plays down to a stop, over half a bar. Released, the
